@@ -1,0 +1,122 @@
+
+---
+title: "Economic Momentum, Environmental Cost, and Human Welfare"
+format:
+  dashboard:
+    embed-resources: true
+    scrolling: true
+jupyter: python3
+---
+
+```{python}
+#| label: setup
+#| include: false
+
+import pandas as pd
+import plotly.express as px
+
+# TODO: load your data here
+# df = pd.read_csv("data/your_data.csv")
+```
+
+# About
+
+## Column {width=60%}
+
+::: {.card title="Project Overview"}
+Describe the purpose of this dashboard here.
+
+- **Goal:** What are you trying to understand?
+- **Audience:** Who is this for?
+- **Last updated:** YYYY-MM-DD
+:::
+
+## Column {width=40%}
+
+::: {.card title="Data Source"}
+Describe where the data comes from, how it was collected, and any caveats.
+:::
+
+::: {.card title="Questions Explored"}
+1. Question 1: *replace with your question*
+2. Question 2: *replace with your question*
+3. Question 3: *replace with your question*
+4. Question 4: *replace with your question*
+:::
+
+# Question 1
+
+## Row {height=70%}
+
+```{python}
+#| title: Main Visualization for Question 1
+
+# TODO: replace with your plot
+# fig = px.bar(df, x="x_col", y="y_col")
+# fig.show()
+```
+
+## Row {height=30%}
+
+```{python}
+#| title: Supporting Detail / Table
+#| padding: 0
+
+# TODO: optional table or secondary chart
+```
+
+# Question 2
+
+## Row {height=70%}
+
+```{python}
+#| title: Main Visualization for Question 2
+
+# TODO: replace with your plot
+```
+
+## Row {height=30%}
+
+```{python}
+#| title: Supporting Detail / Table
+
+# TODO: optional table or secondary chart
+```
+
+# Question 3
+
+## Row {height=70%}
+
+```{python}
+#| title: Main Visualization for Question 3
+
+# TODO: replace with your plot
+```
+
+## Row {height=30%}
+
+```{python}
+#| title: Supporting Detail / Table
+
+# TODO: optional table or secondary chart
+```
+
+# Question 4
+
+## Row {height=70%}
+
+```{python}
+#| title: Main Visualization for Question 4
+
+# TODO: replace with your plot
+```
+
+## Row {height=30%}
+
+```{python}
+#| title: Supporting Detail / Table
+
+# TODO: optional table or secondary chart
+```
+
+
