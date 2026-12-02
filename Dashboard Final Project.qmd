@@ -45,6 +45,12 @@ jupyter: python3
 
 import pandas as pd
 import plotly.express as px
+import plotly.io as pio
+
+# Plotly attaches its own copy of MathJax (a 2 MB library for drawing LaTeX math) to every chart,
+# and embed-resources inlines each copy into the HTML. No chart here uses LaTeX, so leave it out.
+_plotly_to_html = pio.to_html
+pio.to_html = lambda *args, **kwargs: _plotly_to_html(*args, **{**kwargs, "include_mathjax": False})
 
 # Shared colour scheme for the whole dashboard (colourblind-safe, checked with a palette validator):
 # Okabe-Ito for categories, ColorBrewer RdBu (7-class steps, neutral grey midpoint) for diverging scales.
