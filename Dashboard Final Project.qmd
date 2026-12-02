@@ -5,6 +5,37 @@ format:
   dashboard:
     embed-resources: true
     scrolling: true
+    include-in-header:
+      text: |
+        <script>
+        // Plotly measures chart text while the page is still loading. In Quarto dashboards those
+        // measurements come back as zero and are cached, which squashes legends, buttons and labels.
+        // This holds every Plotly chart on the page until the page has finished loading.
+        (function () {
+          function waitForLoad(P) {
+            if (!P || P.__waitsForLoad) return P;
+            var newPlot = P.newPlot;
+            P.newPlot = function () {
+              var args = arguments;
+              if (document.readyState === "complete") return newPlot.apply(P, args);
+              return new Promise(function (resolve, reject) {
+                window.addEventListener("load", function () {
+                  Promise.resolve(newPlot.apply(P, args)).then(resolve, reject);
+                }, { once: true });
+              });
+            };
+            P.__waitsForLoad = true;
+            return P;
+          }
+          // Plotly may already be on the page (Quarto inlines it in the header) or arrive later
+          var plotly = waitForLoad(window.Plotly);
+          Object.defineProperty(window, "Plotly", {
+            configurable: true,
+            get: function () { return plotly; },
+            set: function (value) { plotly = waitForLoad(value); }
+          });
+        })();
+        </script>
 jupyter: python3
 ---
 
@@ -14,6 +45,15 @@ jupyter: python3
 
 import pandas as pd
 import plotly.express as px
+
+# Shared colour scheme for the whole dashboard (colourblind-safe, checked with a palette validator):
+# Okabe-Ito for categories, ColorBrewer RdBu (7-class steps, neutral grey midpoint) for diverging scales.
+PALETTE = {
+    "blue": "#0072B2", "vermillion": "#D55E00", "bluish_green": "#009E73",
+    "reddish_purple": "#CC79A7", "orange": "#E69F00", "sky_blue": "#56B4E9",
+    "diverging": ["#2166ac", "#67a9cf", "#e6e6e6", "#ef8a62", "#b2182b"],  # falling fast -> rising fast
+}
+STYLE = {"ink": "#222222", "ink_2": "#555555", "grid": "#e8e8e8", "axis": "#b8b8b8", "wash": "#f1f1f1"}
 
 # TODO: load your data here
 environment_dataset_url = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/refs/heads/master/environment/environment.csv"
@@ -32,19 +72,24 @@ print(urban_development_dataset.head)
 ::: {.card title="Project Overview"}
 The World Bank has been tracking global human development in 250+ countries with 20 indicators, ranging from climate change and infrastructure to economy and energy. The dataset we are using has pre-cleaned data with a topic folder for each indicator. This dashboard focuses on the relationships between economic growth, environmental damage, and human welfare.
 
-- **Goal:** What are you trying to understand?
-- **Audience:** Who is this for?
+- **Goal:** We want to observe and illustrate relationships between economic growth, environmental damage, and human welfare across countries and over time, for the purpose of either reinforcing or challenging the idea that economic growth and environmental protection are mutually exclusive.
+- **Audience:** Any curious individual, but students, researchers, and policymakers interested in the intersection of economics and environmental science may find the dashboard particularly useful.
 - **Last updated:** YYYY-MM-DD
 :::
 
 ## Column {width=40%}
 
 ::: {.card title="Data Source"}
-Describe where the data comes from, how it was collected, and any caveats.
+**World Bank: World Development Indicators (WDI).** We use the community-maintained [World Bank Data by Indicators](https://github.com/light-and-salt/World-Bank-Data-by-Indicators) repository. It is a public copy of the WDI, downloaded from the World Bank (last updated 15 September 2021) and lightly pre-cleaned.
+
+- **Structure:** 20 topic folders, such as `climate-change` and `economy-and-growth`. Each folder holds a pre-cleaned CSV, the raw download, and metadata. A CSV has one row per entity per year (for example, Nigeria in 2006) and one mostly numeric column per indicator, covering 265 entities from 1960 to 2020.
+- **Metadata:** adds each country's Region and Income Group. Regional and income aggregates such as "Arab World" have no region, so removing them leaves 217 countries.
+- **Relevance:** a single, highly reputable source measures economic growth, environmental damage and human welfare for the same countries and years, using the same definitions.
+
 :::
 
 ::: {.card title="Questions Explored"}
-1. Question 1: *replace with your question*
+1. Question 1: Has global economics successfully decoupled economic growth from environmental degradation/destruction?
 2. Question 2: *replace with your question*
 3. Question 3: *replace with your question*
 4. Question 4: *replace with your question*
@@ -52,24 +97,726 @@ Describe where the data comes from, how it was collected, and any caveats.
 
 # Question 1
 
-## Row {height=70%}
-
 ```{python}
-#| title: Main Visualization for Question 1
+#| label: q1-data
+#| include: false
 
-# TODO: replace with your plot
-# fig = px.bar(df, x="x_col", y="y_col")
-# fig.show()
+# Shared data for both Question 1 charts.
+# Source: World Bank WDI via the light-and-salt GitHub mirror (same as the setup cell).
+import json
+import numpy as np
+import plotly.graph_objects as go
+
+WB_BASE = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/master"
+q1_economy = pd.read_csv(f"{WB_BASE}/economy-and-growth/economy-and-growth.csv")
+q1_climate = pd.read_csv(f"{WB_BASE}/climate-change/climate-change.csv")
+q1_meta = pd.read_csv(f"{WB_BASE}/climate-change/Metadata_Country_API_19_DS2_en_csv_v2_3053932.csv")
+
+q1_economy = q1_economy.rename(columns={
+    "average_value_GDP per capita (constant 2010 US$)": "gdp_pc",
+})[["Country Code", "Year", "gdp_pc"]]
+
+q1_climate = q1_climate.rename(columns={
+    "average_value_CO2 emissions (kg per 2010 US$ of GDP)": "intensity",
+    "average_value_CO2 emissions (kt)": "co2_kt",
+    "average_value_Methane emissions (kt of CO2 equivalent)": "methane",
+    "average_value_Nitrous oxide emissions (thousand metric tons of CO2 equivalent)": "n2o",
+    "average_value_Forest area (sq. km)": "forest",
+    "average_value_Agricultural land (sq. km)": "farmland",
+})[["Country Name", "Country Code", "Year", "intensity", "co2_kt", "methane", "n2o", "forest", "farmland"]]
+
+# Aggregates such as "Arab World" have no Region, so this keeps the 217 real countries only
+q1_panel = (q1_climate
+            .merge(q1_economy, on=["Country Code", "Year"], how="left")
+            .merge(q1_meta[["Country Code", "Region", "IncomeGroup"]], on="Country Code"))
+q1_panel = q1_panel[q1_panel["Region"].notna()].copy()
+q1_panel["Group"] = q1_panel["IncomeGroup"].map(
+    lambda g: "Developed" if g == "High income" else ("Developing" if pd.notna(g) else None))
+assert q1_panel["Country Code"].nunique() == 217
+q1_info = q1_panel.drop_duplicates("Country Code").set_index("Country Code")
+
+
+def annualized_pct(start, end, years):
+    """Compound annual growth rate between two values, in % per year."""
+    return ((end / start) ** (1 / years) - 1) * 100
+
+
+def clean(value, digits=4):
+    """Round for the browser and turn NaN into null so the data embeds as valid JSON."""
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return None
+    return float(f"{value:.{digits}g}")
 ```
 
-## Row {height=30%}
+## Row {height=780px}
+
+### Column {width=70%}
 
 ```{python}
-#| title: Supporting Detail / Table
-#| padding: 0
+#| title: "Who grew richer while becoming less carbon-intensive?"
 
-# TODO: optional table or secondary chart
+END_YEAR = 2018
+BASELINES = [1960, 1970, 1990]
+
+
+def decoupling_table(start):
+    """One row per country: annualized change from `start` to 2018 in GDP per capita,
+    carbon intensity and total CO2. Countries need data at both ends; a zero CO2
+    value (Micronesia, Marshall Islands in 1990) makes a growth rate impossible."""
+    years = END_YEAR - start
+    wide = (q1_panel[q1_panel["Year"].isin([start, END_YEAR])]
+            .pivot(index="Country Code", columns="Year", values=["gdp_pc", "intensity", "co2_kt"])
+            .dropna())
+    wide = wide[(wide[["intensity", "co2_kt"]] > 0).all(axis=1)]
+    t = pd.DataFrame({
+        "name": q1_info.loc[wide.index, "Country Name"],
+        "group": q1_info.loc[wide.index, "Group"],
+        "income": q1_info.loc[wide.index, "IncomeGroup"],
+        "region": q1_info.loc[wide.index, "Region"],
+        "gdp_pc_pct": annualized_pct(wide["gdp_pc"][start], wide["gdp_pc"][END_YEAR], years),
+        "intensity_pct": annualized_pct(wide["intensity"][start], wide["intensity"][END_YEAR], years),
+        "co2_pct": annualized_pct(wide["co2_kt"][start], wide["co2_kt"][END_YEAR], years),
+        "co2_end_kt": wide["co2_kt"][END_YEAR],
+        "gdp_pc_start": wide["gdp_pc"][start], "gdp_pc_end": wide["gdp_pc"][END_YEAR],
+        "intensity_start": wide["intensity"][start], "intensity_end": wide["intensity"][END_YEAR],
+    })
+    t["relative"] = (t["gdp_pc_pct"] > 0) & (t["intensity_pct"] < 0)
+    t["absolute"] = t["relative"] & (t["co2_pct"] < 0)
+    return t
+
+
+decoupling = {b: decoupling_table(b) for b in BASELINES}
+t90 = decoupling[1990]
+# Same figures as the proposal notebook, so a data change fails loudly
+assert (len(t90), t90["relative"].sum(), t90["absolute"].sum()) == (155, 83, 26)
+assert len(decoupling[1960]) == 78
+
+# Data handed to the browser: one record per country per start year, plus yearly series
+cols = ["name", "group", "income", "region", "gdp_pc_pct", "intensity_pct", "co2_pct",
+        "co2_end_kt", "gdp_pc_start", "gdp_pc_end", "intensity_start", "intensity_end"]
+records = {str(b): [[code] + [clean(v) if isinstance(v, float) else v for v in row]
+                    for code, row in t[cols].sort_values("name").iterrows()]
+           for b, t in decoupling.items()}
+codes = sorted(set().union(*[t.index for t in decoupling.values()]))
+YEARS = list(range(BASELINES[0], END_YEAR + 1))
+series_src = (q1_panel[q1_panel["Country Code"].isin(codes) & q1_panel["Year"].between(YEARS[0], END_YEAR)]
+              .set_index(["Country Code", "Year"])[["gdp_pc", "co2_kt", "intensity"]])
+series = {code: {m: [clean(series_src[m].get((code, y), np.nan)) for y in YEARS]
+                 for m in ["gdp_pc", "co2_kt", "intensity"]} for code in codes}
+
+# Bubble area is proportional to 2018 CO2; the largest emitter (China) gets a 58 px bubble
+MAX_DIAMETER = 58
+SIZEREF = t90["co2_end_kt"].max() / MAX_DIAMETER ** 2
+
+INK, INK_2, GRID, AXIS, WASH = STYLE["ink"], STYLE["ink_2"], STYLE["grid"], STYLE["axis"], STYLE["wash"]
+GROUP_COLORS = {"Developed": PALETTE["blue"], "Developing": PALETTE["vermillion"]}
+LINE_COLORS = {"gdp_pc": PALETTE["bluish_green"], "co2_kt": INK, "intensity": PALETTE["reddish_purple"]}
+
+hover = ("<b>%{customdata[1]}</b><br>%{customdata[2]} · %{customdata[3]}<br>"
+         "GDP per capita: $%{customdata[9]:,.0f} → $%{customdata[10]:,.0f} "
+         "(<b>%{customdata[4]:+.1f}%</b> per year)<br>"
+         "Carbon intensity: %{customdata[11]:.2f} → %{customdata[12]:.2f} kg CO₂ per $ "
+         "(<b>%{customdata[5]:+.1f}%</b> per year)<br>"
+         "Total CO₂: <b>%{customdata[6]:+.1f}%</b> per year · %{customdata[7]:,.0f} Mt in 2018"
+         "<extra>%{customdata[8]}–2018 · click for yearly path</extra>")
+
+# Note: the figure is built in one go.Figure(...) call. Quarto dashboards display every bare
+# expression, so separate fig.add_trace()/update_layout() calls would each render a copy of the chart.
+traces = [
+    # Trace 0: countries outside the highlighted region, kept faint for context
+    go.Scatter(mode="markers", showlegend=False, hoverinfo="skip",
+               marker=dict(sizemode="area", sizeref=SIZEREF, sizemin=4,
+                           color="rgba(150,150,150,0.22)", line=dict(width=0))),
+]
+# Traces 1-4: hollow = total CO2 rose, filled = total CO2 fell
+traces += [
+    go.Scatter(mode="markers", hovertemplate=hover,
+               name=f"{group}: total CO₂ {'fell' if fell else 'rose'}",
+               legendrank=(1 if group == "Developed" else 3) + (0 if fell else 1),
+               marker=dict(sizemode="area", sizeref=SIZEREF, sizemin=4,
+                           color=GROUP_COLORS[group] if fell else "rgba(255,255,255,0)",
+                           opacity=0.9 if fell else 0.85,
+                           line=dict(color="white" if fell else GROUP_COLORS[group], width=1 if fell else 1.6)))
+    for fell in (False, True) for group in ("Developed", "Developing")
+]
+# Trace 5: ring around the selected country
+traces.append(go.Scatter(mode="markers", showlegend=False, hoverinfo="skip",
+                         marker=dict(symbol="circle-open", color=INK, line=dict(width=2.5))))
+# Traces 6-8: the selected country's yearly path, indexed so start year = 100
+traces += [
+    go.Scatter(xaxis="x2", yaxis="y2", legend="legend2", mode="lines", name=label,
+               line=dict(color=LINE_COLORS[key], width=2.4, dash=dash),
+               hovertemplate=f"{label}: index %{{y:.0f}} in %{{x}}<extra></extra>")
+    for key, label, dash in [("gdp_pc", "GDP per capita", "solid"), ("co2_kt", "Total CO₂", "solid"),
+                             ("intensity", "Carbon intensity", "dash")]
+]
+
+menu_style = dict(bgcolor="white", bordercolor=AXIS, borderwidth=1, font=dict(size=12, color=INK),
+                  pad=dict(t=2, b=2, l=4, r=4), showactive=True, xanchor="left", yanchor="bottom")
+regions = sorted(q1_info["Region"].unique())
+fig = go.Figure(data=traces, layout=dict(
+    template="plotly_white", font=dict(family="Segoe UI, Helvetica, Arial, sans-serif", size=12, color=INK),
+    margin=dict(l=70, r=20, t=118, b=96), hovermode="closest", dragmode="zoom",
+    hoverlabel=dict(bgcolor="white", bordercolor=AXIS, font=dict(color=INK, size=12)),
+    xaxis=dict(domain=[0, 0.62], range=[-3, 12.5], ticksuffix="%", zeroline=False, gridcolor=GRID,
+               title=dict(text="GDP per capita, annualized change (% per year)", font=dict(color=INK_2))),
+    yaxis=dict(range=[-8, 8.5], ticksuffix="%", zeroline=False, gridcolor=GRID,
+               title=dict(text="Carbon intensity, annualized change (% per year)", font=dict(color=INK_2))),
+    xaxis2=dict(domain=[0.71, 1], anchor="y2", gridcolor=GRID, zeroline=False, fixedrange=True),
+    yaxis2=dict(domain=[0, 0.62], anchor="x2", type="log", gridcolor=GRID, fixedrange=True,
+                tickvals=[6.25, 12.5, 25, 50, 100, 200, 400, 800, 1600, 3200, 6400],
+                ticktext=["6", "12.5", "25", "50", "100", "200", "400", "800", "1,600", "3,200", "6,400"],
+                title=dict(text="Index, start year = 100 (log scale)", font=dict(color=INK_2, size=11))),
+    legend=dict(orientation="h", x=0, xanchor="left", y=-0.13, yanchor="top", font=dict(size=11),
+                itemclick="toggle", itemdoubleclick="toggleothers",
+                title=dict(text="Click to hide/show:", font=dict(size=11, color=INK_2))),
+    legend2=dict(orientation="v", x=0.71, xanchor="left", y=0.65, yanchor="bottom", tracegroupgap=0,
+                 font=dict(size=11.5), itemclick=False, itemdoubleclick=False),
+    shapes=[
+        # Target quadrant: GDP per capita up, carbon intensity down
+        dict(type="rect", xref="x", yref="y", x0=0, x1=100, y0=-100, y1=0,
+             fillcolor=WASH, line=dict(width=0), layer="below"),
+        dict(type="line", xref="x", yref="y domain", x0=0, x1=0, y0=0, y1=1, line=dict(color=AXIS, width=1.3)),
+        dict(type="line", xref="x domain", yref="y", x0=0, x1=1, y0=0, y1=0, line=dict(color=AXIS, width=1.3)),
+        dict(type="line", xref="x2 domain", yref="y2", x0=0, x1=1, y0=100, y1=100,
+             line=dict(color=AXIS, width=1.3, dash="dot")),
+    ],
+    annotations=[
+        # 0-3: quadrant labels (text filled in by the controller)
+        dict(xref="x", yref="y", x=12.3, y=-7.7, xanchor="right", yanchor="bottom", align="right",
+             showarrow=False, font=dict(size=12, color=INK)),
+        dict(xref="x", yref="y", x=0.15, y=8.3, xanchor="left", yanchor="top", showarrow=False,
+             font=dict(size=11, color=INK_2)),
+        dict(xref="x", yref="y", x=-2.9, y=8.3, xanchor="left", yanchor="top", align="left",
+             showarrow=False, font=dict(size=10.5, color=INK_2)),
+        dict(xref="x", yref="y", x=-2.9, y=-7.7, xanchor="left", yanchor="bottom", align="left",
+             showarrow=False, font=dict(size=10.5, color=INK_2)),
+        # 4: label on the selected country
+        dict(xref="x", yref="y", showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor=INK_2,
+             ax=34, ay=-30, font=dict(size=12, color=INK), bgcolor="rgba(255,255,255,0.85)"),
+        # 5-6: detail panel title and verdict
+        dict(xref="x2 domain", yref="paper", x=0, y=1.0, xanchor="left", yanchor="top", showarrow=False,
+             align="left", font=dict(size=14, color=INK)),
+        dict(xref="x2 domain", yref="paper", x=0, y=0.945, xanchor="left", yanchor="top", showarrow=False,
+             align="left", font=dict(size=12, color=INK)),
+        # 7: bubble size key
+        dict(xref="paper", yref="paper", x=0, y=-0.245, xanchor="left", yanchor="top", showarrow=False,
+             font=dict(size=11, color=INK_2),
+             text="Bubble area = total CO₂ emitted in 2018 (largest: China, about 10,300 Mt). "
+                  "Drag to zoom, double-click to reset."),
+        # 8-11: widget labels
+        *[dict(xref="paper", yref="paper", x=x, y=y, xanchor="left", yanchor="bottom", showarrow=False,
+               text=f"<b>{t}</b>", font=dict(size=11, color=INK_2))
+          for x, y, t in [(0, 1.215, "Start year (end is 2018)"), (0.2, 1.215, "Show"),
+                          (0.49, 1.215, "Highlight a region"), (0.73, 1.215, "Find a country")]],
+    ],
+    updatemenus=[
+        dict(name="baseline", type="buttons", direction="right", x=0, y=1.1, active=2,
+             buttons=[dict(label=str(b), method="skip", args=[None]) for b in BASELINES], **menu_style),
+        dict(name="filter", type="buttons", direction="right", x=0.2, y=1.1, active=0,
+             buttons=[dict(label=l, method="skip", args=[None])
+                      for l in ["All countries", "Only total CO₂ fell"]], **menu_style),
+        dict(name="region", type="dropdown", direction="down", x=0.49, y=1.1, active=0,
+             buttons=[dict(label=l, method="skip", args=[None]) for l in ["All regions"] + regions],
+             **menu_style),
+        # "Find a country" is an HTML search box added by the controller script (it filters as you type
+        # and its result list scrolls on its own, which a Plotly dropdown cannot do inside a dashboard)
+    ],
+))
+
+# The controller below fills every trace from this data and keeps all widgets in sync.
+# Python owns the data and the design; the script only swaps data when a widget changes.
+viz1_data = dict(records=records, series=series, years=YEARS, sizeref=SIZEREF, sizemin=4,
+                 default_country="CHN", baselines=BASELINES)
+viz1_script = r"""
+const gd = document.getElementById('{plot_id}');
+const D = __DATA__;
+const S = { baseline: 1990, onlyFell: false, region: null, country: D.default_country };
+const REGIONS = gd.layout.updatemenus[2].buttons.map(b => b.label);
+const MINUS = '−';
+const pct = v => (v > 0 ? '+' : v < 0 ? MINUS : '') + Math.abs(v).toFixed(1) + '%';
+// record layout: [code, name, group, income, region, gdp%, intensity%, co2%, kt2018, gdp0, gdp1, int0, int1]
+const custom = r => [r[0], r[1], r[3], r[4], r[5], r[6], r[7], r[8] / 1000, S.baseline, r[9], r[10], r[11], r[12]];
+
+// ---- "Find a country" search box: an HTML input laid over the chart where the label sits ----
+const box = document.createElement('div');
+box.style.cssText = 'position:absolute;z-index:20;width:210px;font:12px "Segoe UI",Helvetica,Arial,sans-serif;';
+box.innerHTML =
+  '<input type="search" placeholder="Type a country name…" autocomplete="off" aria-label="Find a country" ' +
+  'style="width:100%;height:30px;box-sizing:border-box;padding:4px 8px;border:1px solid #b8b8b8;border-radius:3px;font:inherit;color:#222;">' +
+  '<div role="listbox" style="display:none;max-height:240px;overflow-y:auto;overscroll-behavior:contain;' +
+  'background:#fff;border:1px solid #b8b8b8;border-top:none;box-shadow:0 3px 8px rgba(0,0,0,.12);"></div>';
+// Anchor to Plotly's own container so the box moves with the chart
+const host = gd.querySelector('.svg-container') || gd;
+host.style.position = 'relative';
+host.appendChild(box);
+const input = box.querySelector('input'), list = box.querySelector('[role=listbox]');
+let matches = [], hi = 0;
+
+function placeBox() {  // align with the "Find a country" label, also after resizes
+  const sz = gd._fullLayout._size;
+  box.style.left = (sz.l + 0.73 * sz.w) + 'px';
+  box.style.top = (sz.t - 0.1 * sz.h - 30) + 'px';  // bottom edge level with the buttons
+}
+function showList() {
+  const q = input.value.trim().toLowerCase();
+  const rows = D.records[S.baseline];
+  // names starting with the text first, then names containing it anywhere
+  matches = rows.filter(r => r[1].toLowerCase().startsWith(q))
+    .concat(rows.filter(r => q && !r[1].toLowerCase().startsWith(q) && r[1].toLowerCase().includes(q)));
+  hi = Math.min(hi, Math.max(matches.length - 1, 0));
+  list.innerHTML = matches.length ? matches.map((r, i) =>
+    `<div data-i="${i}" style="padding:4px 8px;cursor:pointer;${i === hi ? 'background:#e8f1fa;' : ''}${r[0] === S.country ? 'font-weight:600;' : ''}">${r[1]}</div>`).join('')
+    : '<div style="padding:4px 8px;color:#777;">No country with data for this start year</div>';
+  list.style.display = 'block';
+  const cur = list.children[hi]; if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+}
+function choose(i) {
+  if (!matches[i]) return;
+  S.country = matches[i][0];
+  list.style.display = 'none'; input.blur();
+  render(false);
+}
+// Clicking in clears the box and lists every country; the current choice comes back on blur
+input.addEventListener('focus', () => {
+  input.value = '';
+  hi = Math.max(D.records[S.baseline].findIndex(r => r[0] === S.country), 0);
+  showList();
+});
+input.addEventListener('input', () => { hi = 0; showList(); });
+input.addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown') { hi = Math.min(hi + 1, matches.length - 1); showList(); e.preventDefault(); }
+  else if (e.key === 'ArrowUp') { hi = Math.max(hi - 1, 0); showList(); e.preventDefault(); }
+  else if (e.key === 'Enter') { choose(hi); e.preventDefault(); }
+  else if (e.key === 'Escape') { list.style.display = 'none'; input.blur(); }
+});
+list.addEventListener('mousedown', e => {  // mousedown fires before the input loses focus
+  const item = e.target.closest('[data-i]'); if (item) { e.preventDefault(); choose(+item.dataset.i); }
+});
+input.addEventListener('blur', () => {
+  setTimeout(() => { list.style.display = 'none'; input.value = D.records[S.baseline].find(r => r[0] === S.country)[1]; }, 0);
+});
+// Wheel/trackpad scrolling over the list scrolls only the list, never the dashboard behind it
+list.addEventListener('wheel', e => e.stopPropagation(), { passive: true });
+gd.on('plotly_afterplot', placeBox);
+placeBox();
+
+function render() {
+  const rows = D.records[S.baseline];
+  if (!rows.some(r => r[0] === S.country)) S.country = D.default_country;
+  const inRegion = r => !S.region || r[4] === S.region;
+  const fell = r => r[7] < 0;
+  // Largest first, so small countries stay visible on top of big bubbles
+  const bySize = rows.slice().sort((a, b) => b[8] - a[8]);
+  const sets = [
+    bySize.filter(r => !inRegion(r)),
+    bySize.filter(r => inRegion(r) && r[2] === 'Developed' && !fell(r) && !S.onlyFell),
+    bySize.filter(r => inRegion(r) && r[2] === 'Developing' && !fell(r) && !S.onlyFell),
+    bySize.filter(r => inRegion(r) && r[2] === 'Developed' && fell(r)),
+    bySize.filter(r => inRegion(r) && r[2] === 'Developing' && fell(r)),
+  ];
+  const sel = rows.find(r => r[0] === S.country);
+  const ring = Math.max(Math.sqrt(sel[8] / D.sizeref), D.sizemin) + 9;
+  Plotly.restyle(gd, {
+    x: sets.map(s => s.map(r => r[5])).concat([[sel[5]]]),
+    y: sets.map(s => s.map(r => r[6])).concat([[sel[6]]]),
+    'marker.size': sets.map(s => s.map(r => r[8])).concat([[ring]]),
+    customdata: sets.map(s => s.map(custom)).concat([[null]]),
+  }, [0, 1, 2, 3, 4, 5]);
+
+  // Quadrant counts follow the region highlight
+  const pool = rows.filter(inRegion);
+  const count = f => pool.filter(f).length;
+  const target = pool.filter(r => r[5] > 0 && r[6] < 0);
+  const scope = S.region ? ' in ' + S.region : '';
+  const upd = {
+    'annotations[0].text': '<b>TARGET: GDP per capita up, carbon intensity down</b><br>' +
+      `${target.length} of ${pool.length} countries${scope} (relative decoupling)<br>` +
+      `<b>${target.filter(fell).length}</b> of them also cut total CO₂ (filled = absolute decoupling)`,
+    'annotations[1].text': `GDP per capita up, intensity up: ${count(r => r[5] > 0 && r[6] >= 0)}`,
+    'annotations[2].text': `GDP/capita down,<br>intensity up: ${count(r => r[5] <= 0 && r[6] >= 0)}`,
+    'annotations[3].text': `GDP/capita down,<br>intensity down: ${count(r => r[5] <= 0 && r[6] < 0)}`,
+    'annotations[4].x': sel[5], 'annotations[4].y': sel[6], 'annotations[4].text': '<b>' + sel[1] + '</b>',
+  };
+
+  // Detail panel: the selected country's path, every series indexed to start year = 100
+  const i0 = D.years.indexOf(S.baseline);
+  const yrs = D.years.slice(i0);
+  const ser = D.series[S.country];
+  const idx = k => ser[k].slice(i0).map(v => (v == null || ser[k][i0] == null) ? null : v / ser[k][i0] * 100);
+  const lines = ['gdp_pc', 'co2_kt', 'intensity'].map(idx);
+  Plotly.restyle(gd, {
+    x: [yrs, yrs, yrs], y: lines,
+    name: [`GDP per capita (${pct(sel[5])}/yr)`, `Total CO₂ (${pct(sel[7])}/yr)`, `Carbon intensity (${pct(sel[6])}/yr)`],
+  }, [6, 7, 8]);
+  const vals = lines.flat().filter(v => v != null && v > 0);
+  const lo = Math.min(80, ...vals) * 0.85, hi = Math.max(125, ...vals) * 1.15;
+  let verdict;
+  if (sel[5] > 0 && sel[6] < 0 && sel[7] < 0) verdict = '<b>Absolute decoupling</b><br>CO₂ fell per dollar and in total';
+  else if (sel[5] > 0 && sel[6] < 0) verdict = '<b>Relative decoupling only</b><br>Less CO₂ per dollar, but total rose';
+  else if (sel[5] > 0) verdict = '<b>No decoupling</b><br>Carbon intensity rose too';
+  else verdict = '<b>Not growth</b><br>GDP per capita fell';
+  Object.assign(upd, {
+    'annotations[5].text': `<b>${sel[1]}, ${S.baseline}–2018</b>`,
+    'annotations[6].text': verdict,
+    'xaxis2.range': [S.baseline, 2018],
+    'yaxis2.range': [Math.log10(lo), Math.log10(hi)],
+  });
+  if (document.activeElement !== input) input.value = sel[1];
+  Plotly.relayout(gd, upd);
+}
+
+gd.on('plotly_buttonclicked', e => {
+  const m = e.menu._index, i = e.active;
+  if (m === 0) S.baseline = D.baselines[i];
+  else if (m === 1) S.onlyFell = i === 1;
+  else if (m === 2) S.region = i === 0 ? null : REGIONS[i];
+  render();
+});
+gd.on('plotly_click', e => {
+  const p = e.points[0];
+  if (p.curveNumber >= 1 && p.curveNumber <= 4 && p.customdata) { S.country = p.customdata[0]; render(); }
+});
+render();
+""".replace("__DATA__", json.dumps(viz1_data, separators=(",", ":")))
+
+fig.show(post_script=viz1_script, config=dict(displaylogo=False, responsive=True,
+                                               modeBarButtonsToRemove=["select2d", "lasso2d", "autoScale2d"]))
 ```
+
+### Column {width=30%}
+
+::: {.card title="How to read this chart and how each variable is calculated"}
+**Question:** Did countries grow their economies while making less environmental damage? Countries in the shaded lower-right quadrant got richer per person *and* emitted less CO₂ per dollar of output.
+
+**How each variable is calculated** (World Bank data, start year to 2018):
+
+- **GDP per capita** is GDP divided by population, in constant 2010 US\$, so inflation is removed.
+- **Carbon intensity** is kilograms of CO₂ emitted per 2010 US\$ of GDP, which is total CO₂ divided by GDP. A falling value means each dollar of output produces less CO₂.
+- **Annualized change** (both axes and the total-CO₂ figure) is the compound annual growth rate. This puts large and small economies, and different time spans, on the same % per year scale, making comparisons easier.
+- **Filled vs. hollow** shows whether the country's total CO₂ (measured in kilotons) fell or rose over the same period. Bubble area is total CO₂ emitted in 2018.
+
+**Two kinds of decoupling** Relative: GDP per capita grows while carbon intensity falls (any bubble in the shaded area). Absolute: total CO₂ falls as well (a filled bubble in the shaded area). Absolute is a more robust result
+
+**Interactivity Features**
+
+- **Start year** switches the period to 1960, 1970 or 1990. Earlier starts keep fewer countries (78, 100 and 155) because fewer report data that far back.
+- **Show** hides countries whose total CO₂ rose, which leaves the absolute decouplers in the shaded area.
+- **Highlight a region** fades all other countries and recounts each quadrant.
+- **Click a bubble or pick a country** The right panel then plots that country's yearly GDP per capita, total CO₂ and carbon intensity, so you can check whether the two-endpoint comparison reflects a steady trend.
+- **Click a legend entry** to hide or show a group.
+
+**Key takeaways** 83 of 155 countries decoupled relatively, but only 26 also cut total CO₂, and 24 of those 26 are in Europe & Central Asia. China is the clearest gap: its carbon intensity fell 3.6% a year while its total CO₂ rose 5.7% a year.
+
+:::
+
+## Row {height=720px}
+
+### Column {width=70%}
+
+```{python}
+#| title: "Which environmental pressures are rising or falling, and where?"
+
+PRESSURES = [  # column, label, how the pressure is measured, cutoff family
+    ("co2_kt", "Total CO₂", "total CO₂ emissions (kt)", "emissions"),
+    ("methane", "Methane", "methane emissions (kt CO₂-equivalent)", "emissions"),
+    ("n2o", "Nitrous oxide", "nitrous oxide emissions (kt CO₂-equivalent)", "emissions"),
+    ("forest", "Forest loss", "forest area (km²), sign flipped: shrinking forest = rising pressure", "land"),
+    ("farmland", "Farmland expansion", "agricultural land area (km²)", "land"),
+]
+# How "rising" and "falling" are quantified: annualized % change of the cell value.
+# |change| below FLAT = about flat; between FLAT and FAST = rising/falling; at or above FAST = fast.
+CUTOFFS = {"emissions": {"flat": 0.5, "fast": 2.0}, "land": {"flat": 0.1, "fast": 0.5}}
+PERIOD_END = 2018  # CO2, methane and nitrous oxide data stop in 2018
+# First year with data for each pressure (CO2 1960, farmland 1961, methane/N2O 1970, forest 1990)
+FIRST_YEAR = {key: int(q1_panel.loc[q1_panel[key] > 0, "Year"].min()) for key, _, _, _ in PRESSURES}
+# Start years: the earliest year with any data, rounded to the nearest decade, then every 10 years
+first_decade = int(round(min(FIRST_YEAR.values()) / 10) * 10)
+START_YEARS = list(range(first_decade, PERIOD_END, 10))
+DEFAULT_START = 1990  # the first start year with data in every column
+ROW_SETS = {
+    "region": ("Region", sorted(q1_info["Region"].unique())),
+    "income": ("IncomeGroup", ["High income", "Upper middle income", "Lower middle income", "Low income"]),
+}
+
+
+def classify(value, family):
+    if value is None or np.isnan(value):
+        return None
+    flat, fast = CUTOFFS[family]["flat"], CUTOFFS[family]["fast"]
+    size = 0 if abs(value) < flat else (1 if abs(value) < fast else 2)
+    return int(np.sign(value) * size)
+
+
+def data_start(key, start):
+    """The year a pressure's change is measured from. If its data begins a year or two after the
+    chosen decade (farmland: 1961), the first available year is used; if it begins in a later
+    decade (methane before 1970, forest before 1990), there is no data for this start year."""
+    first = FIRST_YEAR[key]
+    if first <= start:
+        return start
+    return first if round(first / 10) * 10 == start else None
+
+
+def period_changes(start, end):
+    """Per-country annualized change of each pressure, plus endpoint amounts for pooled totals."""
+    out, starts = {}, {}
+    for key, _, _, _ in PRESSURES:
+        s0 = starts[key] = data_start(key, start)
+        if s0 is None:
+            out[key] = pd.DataFrame(columns=["start", "end", "pct"], dtype=float)
+            continue
+        w = q1_panel[q1_panel["Year"].isin([s0, end])]
+        p = w.pivot(index="Country Code", columns="Year", values=key).dropna()
+        p = p[(p > 0).all(axis=1)]
+        sign = -1 if key == "forest" else 1
+        out[key] = pd.DataFrame({"start": p[s0], "end": p[end],
+                                 "pct": sign * annualized_pct(p[s0], p[end], end - s0)})
+    return out, starts
+
+
+cells, countries, period_starts = {}, [], []
+for pi, start in enumerate(START_YEARS):
+    end = PERIOD_END
+    changes, starts = period_changes(start, end)
+    period_starts.append([starts[key] for key, _, _, _ in PRESSURES])
+    countries.append([
+        [[q1_info.loc[c, "Country Name"], q1_info.loc[c, "Region"], q1_info.loc[c, "IncomeGroup"], clean(v, 3)]
+         for c, v in changes[key]["pct"].items()]
+        for key, _, _, _ in PRESSURES])
+    for grouping, (meta_col, row_names) in ROW_SETS.items():
+        for stat in ("median", "pooled"):
+            v, n, cat = [], [], []
+            for row in row_names:
+                vr, nr, cr = [], [], []
+                for key, _, _, family in PRESSURES:
+                    d = changes[key][q1_info.loc[changes[key].index, meta_col].values == row]
+                    if stat == "median":
+                        val = d["pct"].median() if len(d) else np.nan
+                    else:  # pooled: change in the group's combined total
+                        sign = -1 if key == "forest" else 1
+                        val = (sign * annualized_pct(d["start"].sum(), d["end"].sum(), end - starts[key])
+                               if len(d) else np.nan)
+                    vr.append(clean(val, 3)); nr.append(len(d)); cr.append(classify(val, family))
+                v.append(vr); n.append(nr); cat.append(cr)
+            cells.setdefault(grouping, {}).setdefault(pi, {})[stat] = {"v": v, "n": n, "cat": cat}
+
+# Spot checks against values quoted in the explanation card
+eca = ROW_SETS["region"][1].index("Europe & Central Asia")
+ssa = ROW_SETS["region"][1].index("Sub-Saharan Africa")
+p90 = START_YEARS.index(DEFAULT_START)
+assert START_YEARS == [1960, 1970, 1980, 1990, 2000, 2010]
+assert cells["region"][p90]["median"]["cat"][eca][0] == -1    # ECA total CO2 1990-2018: falling
+assert cells["region"][p90]["median"]["cat"][ssa][3] == 2     # SSA forest loss 1990-2018: rising fast
+
+CATEGORY_COLORS = PALETTE["diverging"]  # falling fast -> rising fast
+colorscale = []
+for i, c in enumerate(CATEGORY_COLORS):
+    colorscale += [[i / 5, c], [(i + 1) / 5, c]]
+
+HEADERS = {"Total CO₂": "Total<br>CO₂", "Nitrous oxide": "Nitrous<br>oxide", "Forest loss": "Forest<br>loss",
+           "Farmland expansion": "Farmland<br>expansion"}
+col_labels = [f"{HEADERS.get(label, '<br>' + label)}<br><span style='font-size:10.5px;color:{STYLE['ink_2']}'>"
+              f"±{CUTOFFS[fam]['flat']:g} / ±{CUTOFFS[fam]['fast']:g}</span>"
+              for _, label, _, fam in PRESSURES]
+INK, INK_2, GRID, AXIS = STYLE["ink"], STYLE["ink_2"], STYLE["grid"], STYLE["axis"]
+
+traces = [
+    # Trace 0: the heatmap (z = category from -2 to +2; text and hover filled by the controller)
+    go.Heatmap(x=col_labels, zmin=-2.5, zmax=2.5, colorscale=colorscale, showscale=False, xgap=3, ygap=3,
+               texttemplate="%{text}", textfont=dict(size=12),
+               hovertemplate=("<b>%{customdata[0]} · %{customdata[1]}</b><br>%{customdata[2]}: "
+                              "<b>%{customdata[3]}</b> per year<br>Category: %{customdata[4]}<br>"
+                              "%{customdata[5]} countries with data<extra>click to list them</extra>")),
+    # Trace 1: drill-down bars, one per country in the selected cell
+    go.Bar(xaxis="x2", yaxis="y2", orientation="h", marker=dict(cornerradius=3, line=dict(width=0)),
+           hovertemplate="<b>%{y}</b><br>%{x:+.2f}% per year<extra></extra>", showlegend=False),
+]
+
+menu_style = dict(type="buttons", direction="right", bgcolor="white", bordercolor=AXIS, borderwidth=1,
+                  font=dict(size=12, color=INK), pad=dict(t=2, b=2, l=4, r=4),
+                  showactive=True, xanchor="left", yanchor="bottom")
+legend_chips = [("−− falling fast", 0), ("− falling", 1), ("≈ about flat", 2), ("+ rising", 3), ("++ rising fast", 4)]
+fig = go.Figure(data=traces, layout=dict(
+    template="plotly_white", font=dict(family="Segoe UI, Helvetica, Arial, sans-serif", size=12, color=INK),
+    margin=dict(l=175, r=20, t=150, b=92), hovermode="closest", dragmode=False,
+    hoverlabel=dict(bgcolor="white", bordercolor=AXIS, font=dict(color=INK, size=12)),
+    xaxis=dict(domain=[0, 0.56], side="top", showgrid=False, fixedrange=True, tickangle=0, tickfont=dict(size=12.5)),
+    yaxis=dict(autorange="reversed", showgrid=False, fixedrange=True, tickfont=dict(size=12.5)),
+    xaxis2=dict(domain=[0.73, 1], anchor="y2", ticksuffix="%", gridcolor=GRID, zeroline=False, fixedrange=True,
+                title=dict(text="Annualized change (% per year)", font=dict(size=11, color=INK_2))),
+    yaxis2=dict(domain=[0, 0.74], anchor="x2", fixedrange=True, tickfont=dict(size=10), automargin=True,
+                categoryorder="array", tickmode="linear", dtick=1),
+    shapes=[
+        # 0: outline of the selected heatmap cell
+        dict(type="rect", xref="x", yref="y", line=dict(color=INK, width=2.5), fillcolor="rgba(0,0,0,0)"),
+        # 1: "about flat" band in the drill-down; 2-3: "fast" cutoffs; 4: zero line; 5: cell value
+        dict(type="rect", xref="x2", yref="y2 domain", y0=0, y1=1, fillcolor="#ececec",
+             line=dict(width=0), layer="below"),
+        dict(type="line", xref="x2", yref="y2 domain", y0=0, y1=1, line=dict(color=INK_2, width=1, dash="dot")),
+        dict(type="line", xref="x2", yref="y2 domain", y0=0, y1=1, line=dict(color=INK_2, width=1, dash="dot")),
+        dict(type="line", xref="x2", yref="y2 domain", x0=0, x1=0, y0=0, y1=1, line=dict(color=AXIS, width=1)),
+        dict(type="line", xref="x2", yref="y2 domain", y0=0, y1=1, line=dict(color=INK, width=2)),
+    ],
+    annotations=[
+        # 0-1: drill-down title and subtitle (filled by the controller)
+        dict(xref="x2 domain", yref="paper", x=0, y=1.0, xanchor="left", yanchor="bottom", showarrow=False,
+             align="left", font=dict(size=13.5, color=INK)),
+        dict(xref="x2 domain", yref="paper", x=0, y=0.995, xanchor="left", yanchor="top", showarrow=False,
+             align="left", font=dict(size=11, color=INK_2)),
+        # 2-6: category key, which doubles as the legend
+        *[dict(xref="paper", yref="paper", x=i * 0.128, y=-0.035, xanchor="left", yanchor="top",
+               showarrow=False, text=t, bgcolor=CATEGORY_COLORS[c], borderpad=4,
+               font=dict(size=11, color="white" if c in (0, 4) else INK))
+          for i, (t, c) in enumerate(legend_chips)],
+        # 7: how the categories are quantified
+        dict(xref="paper", yref="paper", x=0, y=-0.12, xanchor="left", yanchor="top", showarrow=False,
+             align="left", font=dict(size=11, color=INK_2),
+             text=("Under each column: the <b>about flat</b> band / the <b>fast</b> cutoff, in % per year.<br>"
+                   "Land area changes slowly, so forest and farmland use smaller cutoffs.")),
+        # 8-10: widget labels
+        *[dict(xref="paper", yref="paper", x=x, y=1.285, xanchor="left", yanchor="bottom", showarrow=False,
+               text=f"<b>{t}</b>", font=dict(size=11, color=INK_2))
+          for x, t in [(-0.2, f"Start year (end is {PERIOD_END})"), (0.3, "Rows"), (0.6, "Cell value")]],
+    ],
+    updatemenus=[
+        dict(name="period", x=-0.2, y=1.2, active=START_YEARS.index(DEFAULT_START),
+             buttons=[dict(label=str(y), method="skip", args=[None]) for y in START_YEARS], **menu_style),
+        dict(name="rows", x=0.3, y=1.2, active=0,
+             buttons=[dict(label=l, method="skip", args=[None]) for l in ["Regions", "Income groups"]],
+             **menu_style),
+        dict(name="stat", x=0.6, y=1.2, active=0,
+             buttons=[dict(label=l, method="skip", args=[None])
+                      for l in ["Median country", "Group total"]], **menu_style),
+    ],
+))
+
+viz2_data = dict(
+    pressures=[dict(label=l, measure=m, family=f, **CUTOFFS[f]) for _, l, m, f in PRESSURES],
+    starts=period_starts, end=PERIOD_END, cells=cells, countries=countries,
+    first_years=[FIRST_YEAR[key] for key, _, _, _ in PRESSURES],
+    rows={g: names for g, (_, names) in ROW_SETS.items()}, colors=CATEGORY_COLORS,
+    default_period=START_YEARS.index(DEFAULT_START), default_cell=[eca, 0])
+viz2_script = r"""
+const gd = document.getElementById('{plot_id}');
+const D = __DATA__;
+const S = { period: D.default_period, grouping: 'region', stat: 'median', row: D.default_cell[0], col: D.default_cell[1] };
+const MINUS = '−';
+const SYM = { '-2': MINUS + MINUS, '-1': MINUS, '0': '≈', '1': '+', '2': '++' };
+const NAMES = { '-2': 'falling fast', '-1': 'falling', '0': 'about flat', '1': 'rising', '2': 'rising fast' };
+const digits = p => p.family === 'land' ? 2 : 1;
+const fmt = (v, d) => (v > 0 ? '+' : v < 0 ? MINUS : '') + Math.abs(v).toFixed(d) + '%';
+function band(cat, p) {
+  const f = p.flat, F = p.fast;
+  return { '-2': `below ${MINUS}${F}%/yr`, '-1': `${MINUS}${F} to ${MINUS}${f}%/yr`, '0': `within ±${f}%/yr`,
+           '1': `+${f} to +${F}%/yr`, '2': `above +${F}%/yr` }[cat];
+}
+
+function render() {
+  const rows = D.rows[S.grouping];
+  const C = D.cells[S.grouping][S.period][S.stat];
+  const statLabel = S.stat === 'median' ? 'Median country' : 'Group total';
+  // A column whose data starts after the chosen year says so instead of showing a value
+  const noData = j => D.starts[S.period][j] == null ? `no data<br>(starts ${D.first_years[j]})` : 'no data';
+  const text = C.v.map((r, i) => r.map((v, j) => v == null ? noData(j)
+    : `<b>${SYM[C.cat[i][j]]}</b><br>${fmt(v, digits(D.pressures[j]))}`));
+  const span = j => D.starts[S.period][j] == null ? `no data before ${D.first_years[j]}` : `${D.starts[S.period][j]}–${D.end}`;
+  const cd = C.v.map((r, i) => r.map((v, j) => [rows[i], `${D.pressures[j].label}, ${span(j)}`, statLabel,
+    v == null ? 'n/a' : fmt(v, 2), v == null ? 'n/a' : `${SYM[C.cat[i][j]]} ${NAMES[C.cat[i][j]]} (${band(C.cat[i][j], D.pressures[j])})`,
+    C.n[i][j]]));
+  Plotly.restyle(gd, { z: [C.cat], text: [text], customdata: [cd], y: [rows] }, [0]);
+
+  // Drill-down: every country in the selected cell, sorted, coloured with the same rule
+  if (S.row >= rows.length) S.row = 0;
+  const p = D.pressures[S.col];
+  const field = S.grouping === 'region' ? 1 : 2;
+  const members = D.countries[S.period][S.col].filter(c => c[field] === rows[S.row] && c[3] != null)
+    .sort((a, b) => a[3] - b[3]);
+  const cls = v => Math.sign(v) * (Math.abs(v) < p.flat ? 0 : Math.abs(v) < p.fast ? 1 : 2);
+  let shown = members, note = '';
+  const CAP = 20;
+  if (members.length > CAP) {
+    const gap = `⋯ ${members.length - CAP} more ⋯`;
+    shown = members.slice(0, CAP / 2).concat([[gap, null, null, null]], members.slice(-CAP / 2));
+    note = `<br>(${CAP / 2} lowest and ${CAP / 2} highest shown)`;
+  }
+  const ys = shown.map(c => c[0]);
+  Plotly.restyle(gd, {
+    x: [shown.map(c => c[3])], y: [ys],
+    'marker.color': [shown.map(c => c[3] == null ? 'rgba(0,0,0,0)' : D.colors[cls(c[3]) + 2])],
+  }, [1]);
+  const value = C.v[S.row][S.col];
+  const xs = members.map(c => c[3]).concat([p.fast * 1.25, -p.fast * 1.25, value ?? 0]);
+  const pad = (Math.max(...xs) - Math.min(...xs)) * 0.06;
+  Plotly.relayout(gd, {
+    'shapes[0].x0': S.col - 0.5, 'shapes[0].x1': S.col + 0.5, 'shapes[0].y0': S.row - 0.5, 'shapes[0].y1': S.row + 0.5,
+    'shapes[1].x0': -p.flat, 'shapes[1].x1': p.flat,
+    'shapes[2].x0': -p.fast, 'shapes[2].x1': -p.fast, 'shapes[3].x0': p.fast, 'shapes[3].x1': p.fast,
+    'shapes[5].x0': value ?? 0, 'shapes[5].x1': value ?? 0, 'shapes[5].visible': value != null,
+    'xaxis2.range': [Math.min(...xs) - pad, Math.max(...xs) + pad],
+    'yaxis2.categoryarray': ys,
+    'annotations[0].text': `<b>${rows[S.row]}</b><br><b>${p.label}, ${span(S.col)}</b>`,
+    'annotations[1].text': (D.starts[S.period][S.col] == null
+        ? `No ${p.label.toLowerCase()} data before ${D.first_years[S.col]};<br>pick a later start year`
+        : `${members.length} countries${note}`) + '<br>'
+      + `<b>Black line</b> = ${statLabel.toLowerCase()} (${value == null ? 'n/a' : fmt(value, 2)}/yr)<br>`
+      + `<b>Gray band</b> = about flat (±${p.flat}%/yr)<br><b>Dotted lines</b> = fast (±${p.fast}%/yr)`,
+  });
+}
+
+gd.on('plotly_buttonclicked', e => {
+  const m = e.menu._index, i = e.active;
+  if (m === 0) S.period = i;
+  else if (m === 1) { S.grouping = i === 0 ? 'region' : 'income'; S.row = 0; }
+  else if (m === 2) S.stat = i === 0 ? 'median' : 'pooled';
+  render();
+});
+gd.on('plotly_click', e => {
+  const p = e.points[0];
+  if (p.curveNumber !== 0) return;
+  const [r, c] = Array.isArray(p.pointIndex) ? p.pointIndex : [p.pointNumber[0], p.pointNumber[1]];
+  S.row = r; S.col = c; render();
+});
+render();
+""".replace("__DATA__", json.dumps(viz2_data, separators=(",", ":")))
+
+fig.show(post_script=viz2_script, config=dict(displaylogo=False, responsive=True,
+                                               modeBarButtonsToRemove=["select2d", "lasso2d", "autoScale2d",
+                                                                       "zoom2d", "pan2d", "zoomIn2d", "zoomOut2d"]))
+```
+
+### Column {width=30%}
+
+::: {.card title="How “rising” and “falling” are quantified"}
+**Question:** Which kinds of environmental pressure are growing or shrinking in each part of the world, and has that changed over time?
+
+**One number per country** For each pressure we take the country's annualized % change between the first and last year of the selected period.
+
+| Column | What is measured |
+|---|---|
+| Total CO₂ | CO₂ emissions (kt) |
+| Methane | Methane emissions (kt of CO₂-equivalent) |
+| Nitrous oxide | N₂O emissions (kt of CO₂-equivalent) |
+| Forest loss | Forest area (km²), with the sign flipped so that a shrinking forest counts as rising pressure |
+| Farmland expansion | Agricultural land area (km²) |
+
+**And one number per cell** Median country (the default) takes the middle value among the countries in that row, ensuring an accurate picture of aggregate trends, not allowing outliers to dominate the results. Group total adds up the row's countries at each end of the period and computes the change of that sum.
+
+**Growth Categories** Each cell value is sorted into five bins:
+
+| Symbol | Category | Emissions | Forest & farmland |
+|:-:|---|---|---|
+| −− | falling fast | below −2 %/yr | below −0.5 %/yr |
+| − | falling | −2 to −0.5 | −0.5 to −0.1 |
+| ≈ | about flat | within ±0.5 | within ±0.1 |
+| \+ | rising | +0.5 to +2 | +0.1 to +0.5 |
+| ++ | rising fast | above +2 %/yr | above +0.5 %/yr |
+
+**Two Sets of Cutoffs** Land area changes far more slowly than emissions. For this reason, we found it necessary to use two different sets of cutoffs for these variables. A shared cutoff would result in every land cell read as though there was a negligble change. 
+
+**Interactivity Features** **Start year** sets when the period begins (1960 to 2010, every 10 years) Comparing start years shows whether trends changed over time. **Rows** switches between regions and World Bank income groups. **Cell value** switches between the median country and the group total. Click any cell to list its countries on the right. There, the gray band is the "about flat" zone and the dotted lines are the "fast" cutoffs, which should help with interpretation.
+
+:::
 
 # Question 2
 
