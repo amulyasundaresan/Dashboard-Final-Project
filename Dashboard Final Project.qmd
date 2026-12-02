@@ -16,7 +16,13 @@ import pandas as pd
 import plotly.express as px
 
 # TODO: load your data here
-# df = pd.read_csv("data/your_data.csv")
+environment_dataset_url = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/refs/heads/master/environment/environment.csv"
+environment_dataset = pd.read_csv(environment_dataset_url)
+print(environment_dataset.head)
+
+urban_development_dataset_url = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/refs/heads/master/urban-development/urban-development.csv"
+urban_development_dataset = pd.read_csv(urban_development_dataset_url)
+print(urban_development_dataset.head)
 ```
 
 # About
@@ -24,7 +30,7 @@ import plotly.express as px
 ## Column {width=60%}
 
 ::: {.card title="Project Overview"}
-Describe the purpose of this dashboard here.
+The World Bank has been tracking global human development in 250+ countries with 20 indicators, ranging from climate change and infrastructure to economy and energy. The dataset we are using has pre-cleaned data with a topic folder for each indicator. This dashboard focuses on the relationships between economic growth, environmental damage, and human welfare.
 
 - **Goal:** What are you trying to understand?
 - **Audience:** Who is this for?
@@ -72,7 +78,61 @@ Describe where the data comes from, how it was collected, and any caveats.
 ```{python}
 #| title: Main Visualization for Question 2
 
-# TODO: replace with your plot
+import pandas as pd
+import plotly.express as px
+
+env_url = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/refs/heads/master/environment/environment.csv"
+elec_url = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/refs/heads/master/urban-development/urban-development.csv"
+
+env_df = pd.read_csv(env_url)
+elec_df = pd.read_csv(elec_url)
+
+co2_col = "average_value_Adjusted savings: carbon dioxide damage (current US$)"
+elec_col = "average_value_Access to electricity, urban (% of urban population)"
+
+df = pd.merge(
+    env_df[["Country Name", "Year", co2_col]],
+    elec_df[["Country Name", "Year", elec_col]],
+    on=["Country Name", "Year"],
+    how="left",
+)
+
+df["Year"] = pd.to_numeric(df["Year"], errors="coerce")
+df[co2_col] = pd.to_numeric(df[co2_col], errors="coerce")
+df[elec_col] = pd.to_numeric(df[elec_col], errors="coerce")
+
+regions = {
+    "China": "East Asia and Pacific",
+    "United Kingdom": "Europe and Central Asia",
+    "Brazil": "Latin America and the Caribbean",
+    "Morocco": "Middle East, North Africa, Afghanistan and Pakistan",
+    "United States": "North America",
+    "India": "South Asia",
+    "Nigeria": "Sub-Saharan Africa",
+}
+
+plot_df = df[
+    df["Country Name"].isin(regions.keys())
+    & (df["Year"] >= 1960)
+    & (df["Year"] <= 2020)
+    & (df["Year"] % 5 == 0)
+].dropna(subset=[co2_col]).copy()
+
+plot_df["Region"] = plot_df["Country Name"].map(regions)
+
+plot_df["Rank"] = plot_df.groupby("Year")[co2_col].rank(ascending=False)
+
+fig = px.line(
+    plot_df.sort_values("Year"),
+    x="Year",
+    y="Rank",
+    color="Country Name",
+    markers=True,
+    hover_data=["Region", co2_col, elec_col],
+    title="CO2 Rank & Urban Electricity Access Across 7 Representative Countries (1960–2020)",
+)
+
+fig.show()
 ```
 
 ## Row {height=30%}
