@@ -97,7 +97,7 @@ The World Bank has been tracking global human development in 250+ countries with
 ::: {.card title="Questions Explored"}
 1. Question 1: Has global economics successfully decoupled economic growth from environmental degradation/destruction?
 2. Question 2: *replace with your question*
-3. Question 3: *replace with your question*
+3. Question 3: How has the quality of electricity services has changed as access has expanded?
 4. Question 4: *replace with your question*
 :::
 
