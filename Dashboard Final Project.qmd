@@ -1259,7 +1259,7 @@ hd_q1 = dict(
 ```
 
 
-
+# Question 2
 ```{python}
 
 #| label: hd-q2-data
@@ -2035,22 +2035,512 @@ hd_fig2.show(post_script=hd_js2, config=dict(displaylogo=False, responsive=True,
 
 # Question 3
 
-## Row {height=70%}
-
 ```{python}
-#| title: Main Visualization for Question 3
+#| label: q3-data
+#| include: false
 
-# TODO: replace with your plot
+import hashlib
+import json
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+from IPython.display import HTML, Markdown, display
+
+# Reuse the shared palette/style from the setup cell (with a fallback so this tab also runs standalone)
+_P3 = globals().get("PALETTE", {"blue": "#0072B2", "vermillion": "#D55E00", "bluish_green": "#009E73",
+                                "reddish_purple": "#CC79A7", "orange": "#E69F00", "sky_blue": "#56B4E9"})
+_S3 = globals().get("STYLE", {"ink": "#222222", "ink_2": "#555555", "grid": "#e8e8e8", "axis": "#b8b8b8", "wash": "#f1f1f1"})
+Q3_INK, Q3_INK2, Q3_GRID, Q3_AXIS, Q3_WASH = _S3["ink"], _S3["ink_2"], _S3["grid"], _S3["axis"], _S3["wash"]
+Q3_RED = "#b2182b"
+q3_short = globals().get("hd_short", lambda n: n)
+
+Q3_BASE = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/master"
+# The repository's folder name is misspelled ("engergy"), so the path below is intentional
+q3_raw = pd.read_csv(f"{Q3_BASE}/engergy-and-mining/energy-and-mining.csv")
+q3_raw.columns = [c.replace("average_value_", "", 1) for c in q3_raw.columns]
+q3_meta = pd.read_csv(f"{Q3_BASE}/climate-change/Metadata_Country_API_19_DS2_en_csv_v2_3053932.csv")
+
+q3 = (q3_raw.rename(columns={
+        "Access to electricity (% of population)": "access",
+        "Time required to get electricity (days)": "days",
+        "Value lost due to electrical outages (% of sales for affected firms)": "outage"})
+      [["Country Name", "Country Code", "Year", "access", "days", "outage"]]
+      .merge(q3_meta[["Country Code", "Region", "IncomeGroup"]], on="Country Code"))
+# Aggregates such as "Arab World" have no Region, so this keeps the 217 real countries only
+q3 = q3[q3["Region"].notna()].drop_duplicates(["Country Code", "Year"]).copy()
+assert q3["Country Code"].nunique() == 217
+
+Q3_A_YEARS = list(range(2009, 2020))   # "days to get electricity" exists for 2009-2019
+Q3_B_YEARS = [2009, 2010, 2013, 2019]  # survey years with enough firms-survey outage data (30+ countries)
+Q3_REGIONS = sorted(q3["Region"].unique())
+Q3_REGION_COLORS = {
+    "East Asia & Pacific": _P3["vermillion"], "Europe & Central Asia": _P3["blue"],
+    "Latin America & Caribbean": _P3["bluish_green"], "Middle East & North Africa": _P3["orange"],
+    "North America": _P3["sky_blue"], "South Asia": _P3["reddish_purple"], "Sub-Saharan Africa": Q3_INK}
+
+
+def q3_clean(v, d=4):
+    return None if (v is None or pd.isna(v) or np.isinf(v)) else float(f"{v:.{d}g}")
+
+
+def q3_jitter(code):
+    """A fixed horizontal offset per country, so a dot does not jump around when the year changes."""
+    return round((int(hashlib.md5(code.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF - 0.5) * 0.8, 3)
+
+
+def q3_table(year, cols):
+    t = q3[q3["Year"] == year].dropna(subset=cols)
+    t = t[t["days"] > 0] if "days" in cols else t
+    return t.assign(access=t["access"].clip(upper=100))
+
+
+# Chart A: one record per country per year  [code, name, region, access %, days, jitter]
+q3_a = {str(y): [[r["Country Code"], q3_short(r["Country Name"]), r["Region"], q3_clean(r["access"]),
+                  q3_clean(r["days"]), q3_jitter(r["Country Code"])]
+                 for _, r in q3_table(y, ["access", "days"]).sort_values("Country Name").iterrows()]
+        for y in Q3_A_YEARS}
+
+# Chart B: countries with all three measures  [code, name, region, access %, days, outage loss %]
+q3_b = {str(y): [[r["Country Code"], q3_short(r["Country Name"]), r["Region"], q3_clean(r["access"]),
+                  q3_clean(r["days"]), q3_clean(r["outage"])]
+                 for _, r in q3_table(y, ["access", "days", "outage"]).sort_values("Country Name").iterrows()]
+        for y in Q3_B_YEARS}
+Q3_B_SLOTS = max(len(v) for v in q3_b.values())
+
+# ---- summary numbers for the tiles and the takeaways ----
+d09 = q3[q3["Year"] == 2009].set_index("Country Code")["days"]
+d19 = q3[q3["Year"] == 2019].set_index("Country Code")["days"]
+both = pd.concat([d09, d19], axis=1, keys=["d0", "d1"]).dropna()
+q3_stats = dict(
+    n_both=len(both), med0=float(both["d0"].median()), med1=float(both["d1"].median()),
+    faster=int((both["d1"] < both["d0"]).sum()),
+)
+for y in (2009, 2019):
+    a = q3[q3["Year"] == y]["access"].dropna()
+    q3_stats[f"n_acc{y}"], q3_stats[f"acc99_{y}"] = len(a), int((a >= 99).sum())
+t19 = q3_table(2019, ["access", "days"])
+q3_stats["rho19"] = float(t19["access"].rank().corr(t19["days"].rank()))
+q3_stats["n19"] = len(t19)
+for y in (2009, 2019):
+    t = q3_table(y, ["access", "days", "outage"])
+    lo, hi = t[t["access"] < 90]["outage"], t[t["access"] >= 90]["outage"]
+    q3_stats[f"out{y}"] = dict(lo=float(lo.median()), hi=float(hi.median()), n_lo=len(lo), n_hi=len(hi))
+    q3_stats[f"days{y}"] = dict(lo=float(t[t["access"] < 90]["days"].median()), hi=float(t[t["access"] >= 90]["days"].median()))
+
+
+def q3_tiles(tiles):
+    cells = "".join(
+        f"<div style='flex:1 1 210px;border-left:5px solid {c};background:#fafafa;padding:8px 12px;border-radius:3px;'>"
+        f"<div style='font-size:11.5px;color:{Q3_INK2};'>{lbl}</div>"
+        f"<div style='font-size:24px;font-weight:600;color:{Q3_INK};line-height:1.25;'>{big}</div>"
+        f"<div style='font-size:11px;color:{Q3_INK2};'>{sub}</div></div>"
+        for lbl, big, sub, c in tiles)
+    display(HTML(f"<div style=\"display:flex;flex-wrap:wrap;gap:10px;font-family:'Segoe UI',sans-serif;\">{cells}</div>"))
+
+
+# Small control bar shared by both charts: HTML widgets laid over the top margin of the plot
+Q3_UI_JS = r"""
+function q3Controls(gd) {
+  const bar = document.createElement('div');
+  bar.style.cssText = 'position:absolute;z-index:20;display:flex;flex-wrap:wrap;gap:6px 18px;align-items:flex-end;font:12px "Segoe UI",Helvetica,Arial,sans-serif;color:#222;';
+  const host = gd.querySelector('.svg-container') || gd;
+  host.style.position = 'relative'; host.appendChild(bar);
+  const place = () => { const s = gd._fullLayout && gd._fullLayout._size; if (s) { bar.style.left = s.l + 'px'; bar.style.top = '8px'; bar.style.width = s.w + 'px'; } };
+  gd.on('plotly_afterplot', place); place();
+  const box = lbl => {
+    const w = document.createElement('div'), t = document.createElement('div');
+    t.style.cssText = 'font-size:11px;font-weight:600;color:#555;margin-bottom:2px;'; t.textContent = lbl;
+    w.appendChild(t); bar.appendChild(w); return w;
+  };
+  const field = 'height:28px;border:1px solid #b8b8b8;border-radius:3px;background:#fff;font:inherit;';
+  return {
+    slider(lbl, min, max, step, val, fmt, cb) {
+      const w = box(lbl), row = document.createElement('div'), inp = document.createElement('input'), out = document.createElement('span');
+      row.style.cssText = 'display:flex;align-items:center;gap:8px;height:28px;';
+      inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.style.width = '130px';
+      out.style.cssText = 'min-width:42px;font-weight:600;';
+      const set = v => { inp.value = v; out.textContent = fmt(+v); };
+      inp.oninput = () => { set(inp.value); cb(+inp.value); };
+      set(val); row.append(inp, out); w.appendChild(row); return { set, inp };
+    },
+    select(lbl, opts, val, cb) {
+      const s = document.createElement('select'); s.style.cssText = field + 'padding:2px 6px;';
+      opts.forEach(([v, t]) => s.add(new Option(t, v))); s.value = String(val);
+      s.onchange = () => cb(s.value); box(lbl).appendChild(s); return s;
+    },
+    button(txt, cb) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = txt;
+      b.style.cssText = field + 'padding:2px 12px;cursor:pointer;'; b.onclick = cb;
+      box('\u00a0').appendChild(b); return b;
+    },
+  };
+}
+"""
+Q3_MODEBAR_OFF = ["zoom2d", "pan2d", "select2d", "lasso2d", "autoScale2d", "zoomIn2d", "zoomOut2d", "resetScale2d"]
 ```
 
-## Row {height=30%}
+## Row {height=170px}
 
 ```{python}
-#| title: Supporting Detail / Table
+#| label: q3-tiles
+#| title: "Connection speed and outage cost at a glance"
 
-# TODO: optional table or secondary chart
+s = q3_stats
+q3_tiles([
+    ("Median days to get electricity", f"{s['med0']:.0f} → {s['med1']:.0f} days",
+     f"2009 → 2019 · {s['n_both']} countries with both years", _P3["blue"]),
+    ("Countries with a faster connection in 2019", f"{s['faster']} of {s['n_both']} ({s['faster']/s['n_both']*100:.0f}%)",
+     "fewer days than in 2009", _P3["bluish_green"]),
+    ("Countries with ≥ 99% access", f"{s['acc99_2009']} → {s['acc99_2019']}",
+     f"2009 → 2019, of {s['n_acc2009']} and {s['n_acc2019']} countries with data", _P3["orange"]),
+    ("Outage losses, high vs. low access (2009)", f"{s['out2009']['hi']:.1f}% vs {s['out2009']['lo']:.1f}%",
+     f"median % of sales lost: access ≥ 90% (n={s['out2009']['n_hi']}) vs < 90% (n={s['out2009']['n_lo']})", _P3["vermillion"]),
+])
 ```
 
+## Row {height=800px}
+
+### Column {width=70%}
+
+```{python}
+#| title: "Which countries connect faster than peers with similar electricity access?"
+
+viz3a_data = dict(records=q3_a, years=Q3_A_YEARS, default_year=2019)
+
+fig = go.Figure(
+    data=[
+        go.Scatter(mode="markers", name="Country", hoverinfo="text",
+                   marker=dict(size=8, color=_P3["blue"], opacity=0.75, line=dict(color="white", width=0.6))),
+        go.Scatter(mode="markers+text", name="Far below band peers (red cutoff)", hoverinfo="text",
+                   textposition="top right", cliponaxis=False, textfont=dict(size=10.5, color=Q3_INK),
+                   marker=dict(size=10, color=Q3_RED, line=dict(color="white", width=1))),
+        go.Bar(xaxis="x2", yaxis="y2", orientation="h", showlegend=False, hoverinfo="text",
+               marker=dict(line=dict(width=0))),
+    ],
+    layout=dict(
+        template="plotly_white", font=dict(family="Segoe UI, Helvetica, Arial, sans-serif", size=12, color=Q3_INK),
+        margin=dict(l=70, r=20, t=118, b=170), hovermode="closest", dragmode=False,
+        hoverlabel=dict(bgcolor="white", bordercolor=Q3_AXIS, font=dict(color=Q3_INK, size=12), align="left"),
+        xaxis=dict(domain=[0, 0.79], range=[-0.5, 3.5], fixedrange=True, showgrid=False, zeroline=False,
+                   tickmode="array", tickvals=[0, 1, 2, 3], ticktext=["", "", "", ""],
+                   title=dict(text="Electricity access band (% of population with access)", font=dict(color=Q3_INK2))),
+        yaxis=dict(range=[0, 300], fixedrange=True, gridcolor=Q3_GRID, zeroline=False,
+                   title=dict(text="Days to get electricity", font=dict(color=Q3_INK2))),
+        xaxis2=dict(domain=[0.82, 1], anchor="y2", fixedrange=True, gridcolor=Q3_GRID, zeroline=False,
+                    title=dict(text="Countries per bin", font=dict(size=11, color=Q3_INK2))),
+        yaxis2=dict(anchor="x2", range=[0, 300], fixedrange=True, showticklabels=False, showgrid=False, zeroline=False),
+        legend=dict(orientation="h", x=0, xanchor="left", y=-0.24, yanchor="top", font=dict(size=11),
+                    itemclick=False, itemdoubleclick=False),
+        # 0-4 alternating band shading, 5-9 band IQR (middle 50%), 10-14 band median, 15-19 far-below cutoff
+        shapes=(
+            [dict(type="rect", xref="x", yref="y domain", x0=0, x1=1, y0=0, y1=1, fillcolor=Q3_WASH,
+                  line=dict(width=0), layer="below", visible=False) for _ in range(5)]
+            + [dict(type="rect", xref="x", yref="y", x0=0, x1=1, y0=0, y1=1, fillcolor="rgba(0,114,178,0.16)",
+                    line=dict(width=0), layer="below", visible=False) for _ in range(5)]
+            + [dict(type="line", xref="x", yref="y", x0=0, x1=1, y0=0, y1=0,
+                    line=dict(color=_P3["blue"], width=1.6), visible=False) for _ in range(5)]
+            + [dict(type="line", xref="x", yref="y", x0=0, x1=1, y0=0, y1=0,
+                    line=dict(color=Q3_RED, width=1.4, dash="dash"), visible=False) for _ in range(5)]),
+        annotations=[
+            dict(xref="paper", yref="paper", x=0, y=-0.31, xanchor="left", yanchor="top", showarrow=False,
+                 align="left", font=dict(size=11, color=Q3_INK2)),
+            dict(xref="paper", yref="paper", x=0, y=-0.37, xanchor="left", yanchor="top", showarrow=False,
+                 align="left", font=dict(size=11, color=Q3_INK2),
+                 text="Shaded strip = middle 50% of a band, solid line = band median, dashed red = far-below cutoff "
+                      "(Q1 − strictness × IQR, on a log scale).<br>Bands need 5+ countries to get a median and a cutoff. "
+                      "Hover a dot for the country; histogram bars share the days axis."),
+        ],
+    ),
+)
+
+viz3a_script = (Q3_UI_JS + r"""
+const gd = document.getElementById('{plot_id}');
+const D = __DATA__;
+const S = { year: D.default_year, bands: 'uneven', bin: 20, k: 1.5, timer: null };
+const CAP = 300, BLUE = '#0072B2';
+const BANDS = {
+  uneven: [[0, 50, 'Under 50%'], [50, 80, '50–80%'], [80, 99, '80–99%'], [99, 1e9, '99–100%']],
+  even: [[0, 20, '0–20%'], [20, 40, '20–40%'], [40, 60, '40–60%'], [60, 80, '60–80%'], [80, 1e9, '80–100%']],
+};
+const quant = (a, p) => { const i = (a.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i); return a[lo] + (a[hi] - a[lo]) * (i - lo); };
+
+function render() {
+  const rows = D.records[String(S.year)], B = BANDS[S.bands], nb = B.length;
+  const bandOf = a => B.findIndex(b => a >= b[0] && a < b[1]);
+  const groups = B.map(() => []);
+  rows.forEach(r => { const i = bandOf(r[3]); if (i >= 0) groups[i].push(r); });
+  const st = groups.map(g => {
+    const d = g.map(r => r[4]).sort((a, b) => a - b);
+    if (d.length < 5) return { n: d.length };
+    const ld = d.map(Math.log), q1 = quant(ld, .25), q3 = quant(ld, .75);
+    return { n: d.length, med: quant(d, .5), q1: quant(d, .25), q3: quant(d, .75), cut: Math.exp(q1 - S.k * (q3 - q1)) };
+  });
+
+  const norm = [], flag = []; let hidden = 0;
+  rows.forEach(r => {
+    if (r[4] > CAP) { hidden++; return; }
+    const i = bandOf(r[3]); if (i < 0) return;
+    const s = st[i], isFlag = s.cut !== undefined && r[4] < s.cut;
+    let tip = `<b>${r[1]}</b><br>${r[2]}<br>Access: ${r[3].toFixed(1)}% (band ${B[i][2]})<br>Days to get electricity: ${r[4].toFixed(0)}`;
+    if (s.med !== undefined) tip += `<br>Band median: ${s.med.toFixed(0)} days` + (isFlag ? `<br><b>Below this band's cutoff of ${s.cut.toFixed(0)} days</b>` : '');
+    (isFlag ? flag : norm).push({ x: i + r[5], y: r[4], tip, name: r[1] });
+  });
+  Plotly.restyle(gd, {
+    x: [norm.map(o => o.x), flag.map(o => o.x)], y: [norm.map(o => o.y), flag.map(o => o.y)],
+    hovertext: [norm.map(o => o.tip), flag.map(o => o.tip)], text: [[], flag.map(o => o.name)],
+  }, [0, 1]);
+
+  // Histogram of days on the same axis; the bin holding the overall median is highlighted
+  const days = rows.map(r => r[4]).filter(v => v <= CAP).sort((a, b) => a - b);
+  const nbin = Math.ceil(CAP / S.bin), counts = new Array(nbin).fill(0);
+  days.forEach(v => counts[Math.min(Math.floor(v / S.bin), nbin - 1)]++);
+  const medBin = Math.min(Math.floor(quant(days, .5) / S.bin), nbin - 1);
+  Plotly.restyle(gd, {
+    x: [counts], y: [counts.map((_, i) => (i + .5) * S.bin)], width: [counts.map(() => S.bin * 0.9)],
+    'marker.color': [counts.map((_, i) => i === medBin ? BLUE : '#9aa0a8')],
+    hovertext: [counts.map((c, i) => `${c} countries took ${i * S.bin}–${(i + 1) * S.bin} days` + (i === medBin ? '<br>(holds the median)' : ''))],
+  }, [2]);
+
+  const upd = {
+    'xaxis.range': [-0.5, nb - 0.5], 'xaxis.tickvals': B.map((_, i) => i),
+    'xaxis.ticktext': B.map((b, i) => `${b[2]}<br>(n=${st[i].n})`),
+    'xaxis2.title.text': `Countries per ${S.bin}-day bin`,
+    'annotations[0].text': `${S.year}: ${rows.length} countries with data · ${flag.length} far below their band's typical wait` +
+      (hidden ? ` · ${hidden} above ${CAP} days not shown` : ''),
+  };
+  for (let i = 0; i < 5; i++) {
+    const vis = i < nb, s = st[i] || {}, has = vis && s.med !== undefined;
+    upd[`shapes[${i}].visible`] = vis && i % 2 === 0;
+    upd[`shapes[${5 + i}].visible`] = has; upd[`shapes[${10 + i}].visible`] = has;
+    upd[`shapes[${15 + i}].visible`] = has && s.cut >= 1 && s.cut < CAP;
+    if (vis) { [i, 5 + i, 10 + i, 15 + i].forEach(k => { upd[`shapes[${k}].x0`] = i - .5; upd[`shapes[${k}].x1`] = i + .5; }); }
+    if (has) {
+      upd[`shapes[${5 + i}].y0`] = s.q1; upd[`shapes[${5 + i}].y1`] = s.q3;
+      upd[`shapes[${10 + i}].y0`] = s.med; upd[`shapes[${10 + i}].y1`] = s.med;
+      upd[`shapes[${15 + i}].y0`] = s.cut; upd[`shapes[${15 + i}].y1`] = s.cut;
+    }
+  }
+  Plotly.relayout(gd, upd);
+}
+
+const ui = q3Controls(gd), yrs = D.years, last = yrs[yrs.length - 1];
+const slider = ui.slider('Year', yrs[0], last, 1, S.year, v => String(v), v => { S.year = v; render(); });
+ui.select('Access bands', [['uneven', 'Uneven (4)'], ['even', 'Even (5)']], S.bands, v => { S.bands = v; render(); });
+ui.select('Histogram bin size', [[10, '10 days'], [20, '20 days'], [30, '30 days']], S.bin, v => { S.bin = +v; render(); });
+ui.slider('Far-below strictness (× IQR)', 0.5, 3, 0.25, S.k, v => v.toFixed(2) + '×', v => { S.k = v; render(); });
+const play = ui.button('▶ Play years', () => {
+  if (S.timer) { stop(); return; }
+  if (S.year >= last) { S.year = yrs[0]; slider.set(S.year); }
+  render(); play.textContent = '❚❚ Pause';
+  S.timer = setInterval(() => { if (S.year >= last) { stop(); return; } S.year++; slider.set(S.year); render(); }, 900);
+});
+function stop() { clearInterval(S.timer); S.timer = null; play.textContent = '▶ Play years'; }
+render();
+""").replace("__DATA__", json.dumps(viz3a_data, separators=(",", ":"), allow_nan=False))
+
+fig.show(post_script=viz3a_script, config=dict(displaylogo=False, responsive=True, modeBarButtonsToRemove=Q3_MODEBAR_OFF))
+```
+
+### Column {width=30%}
+
+::: {.card title="How to read this chart and what each indicator means"}
+**Question:** Which countries connect new customers to electricity much faster than other countries with a similar level of access, and has the typical wait changed since 2009?
+
+- **Each dot** is a country in the selected year. Dots are grouped into bands by the share of the population with electricity, and spread sideways only so they do not overlap.
+- **Shaded strip and solid line** show the middle 50% and the median wait within a band, so you can compare a country with its peers instead of with the world.
+- **Red dots** wait far less than their band: fewer days than *Q1 − strictness × IQR*, calculated on a log scale because waits are skewed. A lower strictness flags more countries.
+- **Histogram** on the right counts countries per bin of days, using the same vertical axis. The blue bar holds the overall median.
+
+| Indicator | What it measures |
+|---|---|
+| `EG.ELC.ACCS.ZS` Access to electricity (%) | Share of the population with access to electricity. |
+| `IC.ELC.TIME` Time required to get electricity (days) | Days a small business needs to get a new connection, from application to service (Doing Business survey, 2009–2019). |
+
+**Interactivity:** **Year** picks the survey year, and **Play years** animates 2009–2019. **Access bands** switches between four uneven bands (which separate the 99–100% group) and five even ones. **Histogram bin size** changes how finely days are grouped, and **strictness** changes how far below its band a country must be to turn red.
+:::
+
+## Row {height=800px}
+
+### Column {width=70%}
+
+```{python}
+#| title: "Do countries with lower electricity access also wait longer and lose more to outages?"
+
+viz3b_data = dict(records=q3_b, years=Q3_B_YEARS, default_year=2009, regions=Q3_REGIONS,
+                  region_colors=Q3_REGION_COLORS, slots=Q3_B_SLOTS,
+                  blue=_P3["blue"], vermillion=_P3["vermillion"])
+
+N3 = Q3_B_SLOTS
+traces = (
+    [go.Scatter(mode="lines", hoverinfo="text", showlegend=False, line=dict(width=1.6)) for _ in range(N3)]
+    + [go.Scatter(x=[0, 0, None, 1, 1, None, 2, 2, None], y=[0, 1, None, 0, 1, None, 0, 1, None], mode="lines",
+                  hoverinfo="skip", showlegend=False, line=dict(color=Q3_INK2, width=2.2)),
+       go.Scatter(mode="text", hoverinfo="skip", showlegend=False, textposition="middle left", cliponaxis=False,
+                  textfont=dict(size=10.5, color=Q3_INK2)),
+       go.Scatter(mode="text", hoverinfo="skip", showlegend=False, textposition="top center", cliponaxis=False,
+                  textfont=dict(size=12, color=Q3_INK))]
+    # legend keys, relabelled by the controller
+    + [go.Scatter(x=[None], y=[None], mode="markers", marker=dict(size=10, symbol="square"), hoverinfo="skip")
+       for _ in range(len(Q3_REGIONS))]
+)
+fig = go.Figure(data=traces, layout=dict(
+    template="plotly_white", font=dict(family="Segoe UI, Helvetica, Arial, sans-serif", size=12, color=Q3_INK),
+    margin=dict(l=60, r=50, t=118, b=150), hovermode="closest", dragmode=False,
+    hoverlabel=dict(bgcolor="white", bordercolor=Q3_AXIS, font=dict(color=Q3_INK, size=12), align="left"),
+    xaxis=dict(range=[-0.4, 2.4], visible=False, fixedrange=True),
+    yaxis=dict(range=[-0.06, 1.24], visible=False, fixedrange=True),
+    legend=dict(orientation="h", x=0, xanchor="left", y=-0.02, yanchor="top", font=dict(size=11),
+                itemclick=False, itemdoubleclick=False),
+    # 0-2: brush rectangles drawn on the axes
+    shapes=[dict(type="rect", xref="x", yref="y", x0=0, x1=0, y0=0, y1=0, fillcolor="rgba(34,34,34,0.14)",
+                 line=dict(color=Q3_INK, width=1.5), visible=False) for _ in range(3)],
+    annotations=[
+        dict(xref="paper", yref="paper", x=0, y=-0.115, xanchor="left", yanchor="top", showarrow=False,
+             align="left", font=dict(size=12, color=Q3_INK)),
+        dict(xref="paper", yref="paper", x=0, y=-0.2, xanchor="left", yanchor="top", showarrow=False,
+             align="left", font=dict(size=11, color=Q3_INK2),
+             text="One line per country; hover a line for its values. Drag up or down on an axis to brush a range, "
+                  "unbrushed lines fade.<br>Click an axis once to remove its brush. Outage loss is reported only in survey "
+                  "years, so only 2009, 2010, 2013 and 2019 are offered."),
+    ],
+))
+
+viz3b_script = (Q3_UI_JS + r"""
+const gd = document.getElementById('{plot_id}');
+const D = __DATA__, N = D.slots, T_AX = N, T_TICK = N + 1, T_TITLE = N + 2, T_KEY = N + 3;
+const S = { year: D.default_year, color: 'split', split: 90, order: ['access', 'days', 'outage'], brush: {} };
+const IDX = { access: 3, days: 4, outage: 5 };
+const INFO = { access: 'Electricity access<br>(% of population)', days: 'Days to get<br>electricity', outage: 'Outage loss<br>(% of sales)' };
+const XR = [-0.4, 2.4], YR = [-0.06, 1.24], M = 12;
+const niceMax = v => { const s = [1, 2, 5, 10, 20, 50, 100, 150, 200, 250, 500].find(s => v / s <= 5) || 1000; return { step: s, max: Math.ceil(v / s) * s }; };
+const median = a => { const b = a.slice().sort((x, y) => x - y), n = b.length; return n ? (n % 2 ? b[(n - 1) / 2] : (b[n / 2 - 1] + b[n / 2]) / 2) : null; };
+
+function render() {
+  const rows = D.records[String(S.year)].slice();
+  const ax = { access: { max: 100, step: 25 },
+               days: niceMax(Math.max(...rows.map(r => r[4]))), outage: niceMax(Math.max(...rows.map(r => r[5]))) };
+  const nv = (r, k) => r[IDX[k]] / ax[k].max;
+  const passes = r => Object.entries(S.brush).every(([k, [lo, hi]]) => { const v = nv(r, k); return v >= lo && v <= hi; });
+  const anyBrush = Object.keys(S.brush).length > 0;
+  rows.sort((a, b) => passes(a) - passes(b));  // selected lines are drawn last, on top
+  const colorOf = r => S.color === 'split' ? (r[3] >= S.split ? D.blue : D.vermillion) : D.region_colors[r[2]];
+
+  const X = [], Y = [], T = [], C = [], W = [], O = [];
+  for (let s = 0; s < N; s++) {
+    const r = rows[s];
+    if (!r) { X.push([]); Y.push([]); T.push([]); C.push('#fff'); W.push(1); O.push(0); continue; }
+    const xs = [], ys = [];
+    for (let seg = 0; seg < 2; seg++) {
+      const a = nv(r, S.order[seg]), b = nv(r, S.order[seg + 1]);
+      for (let m = seg ? 1 : 0; m <= M; m++) { xs.push(seg + m / M); ys.push(a + (b - a) * m / M); }
+    }
+    const tip = `<b>${r[1]}</b><br>${r[2]}<br>Access: ${r[3].toFixed(1)}%<br>Days to get electricity: ${r[4].toFixed(0)}<br>Outage loss: ${r[5].toFixed(1)}% of sales`;
+    const ok = passes(r);
+    X.push(xs); Y.push(ys); T.push(xs.map(() => tip)); C.push(colorOf(r));
+    W.push(ok && anyBrush ? 3 : 1.8); O.push(ok ? 0.85 : 0.08);
+  }
+  Plotly.restyle(gd, { x: X, y: Y, hovertext: T, 'line.color': C, 'line.width': W, opacity: O }, [...Array(N).keys()]);
+
+  // axis tick labels and titles follow the axis order
+  const tx = [], ty = [], tt = [];
+  S.order.forEach((k, p) => {
+    for (let v = 0; v <= ax[k].max + 1e-9; v += ax[k].step) { tx.push(p - 0.035); ty.push(v / ax[k].max); tt.push(k === 'access' ? v + '%' : String(v)); }
+  });
+  Plotly.restyle(gd, { x: [tx], y: [ty], text: [tt] }, [T_TICK]);
+  Plotly.restyle(gd, { x: [[0, 1, 2]], y: [[1.07, 1.07, 1.07]], text: [S.order.map(k => '<b>' + INFO[k] + '</b>')] }, [T_TITLE]);
+
+  // legend keys: two for the split, one per region otherwise
+  const keys = S.color === 'split'
+    ? [[`Access ≥ ${S.split}%`, D.blue], [`Access < ${S.split}%`, D.vermillion]]
+    : D.regions.map(g => [g, D.region_colors[g]]);
+  Plotly.restyle(gd, {
+    name: D.regions.map((_, i) => keys[i] ? keys[i][0] : ''), 'marker.color': D.regions.map((_, i) => keys[i] ? keys[i][1] : '#fff'),
+    visible: D.regions.map((_, i) => !!keys[i]), showlegend: D.regions.map((_, i) => !!keys[i]),
+  }, D.regions.map((_, i) => T_KEY + i));
+
+  const sel = rows.filter(passes), lo = sel.filter(r => r[3] < S.split), hi = sel.filter(r => r[3] >= S.split);
+  const f = v => v == null ? 'n/a' : v.toFixed(1) + '%';
+  const upd = {
+    'annotations[0].text': `<b>${S.year}:</b> ${sel.length} of ${rows.length} countries ${anyBrush ? 'in the brushed ranges' : 'shown'}. ` +
+      `Median outage loss: <b>${f(median(lo.map(r => r[5])))}</b> of sales where access < ${S.split}% (n=${lo.length}) ` +
+      `vs <b>${f(median(hi.map(r => r[5])))}</b> where access ≥ ${S.split}% (n=${hi.length}).`,
+  };
+  [0, 1, 2].forEach(i => {
+    const k = S.order[i], b = S.brush[k];
+    upd[`shapes[${i}].visible`] = !!b;
+    if (b) Object.assign(upd, { [`shapes[${i}].x0`]: i - 0.045, [`shapes[${i}].x1`]: i + 0.045, [`shapes[${i}].y0`]: b[0], [`shapes[${i}].y1`]: b[1] });
+  });
+  Plotly.relayout(gd, upd);
+}
+
+// ---- brushing: press on an axis and drag ----
+const plotRect = () => { const el = gd.querySelector('.nsewdrag'); return el ? el.getBoundingClientRect() : null; };
+const toY = (cy, r) => Math.min(1, Math.max(0, YR[1] - (cy - r.top) / r.height * (YR[1] - YR[0])));
+let drag = null;
+gd.addEventListener('mousedown', e => {
+  const r = plotRect();
+  if (!r || e.button !== 0 || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+  const x = XR[0] + (e.clientX - r.left) / r.width * (XR[1] - XR[0]), p = Math.round(x);
+  if (p < 0 || p > 2 || Math.abs(x - p) > 0.16) return;
+  drag = { key: S.order[p], y0: toY(e.clientY, r), r };
+  e.preventDefault(); e.stopPropagation();
+}, true);
+window.addEventListener('mousemove', e => {
+  if (!drag) return;
+  const y = toY(e.clientY, drag.r);
+  S.brush[drag.key] = [Math.min(drag.y0, y), Math.max(drag.y0, y)]; render();
+});
+window.addEventListener('mouseup', () => {
+  if (!drag) return;
+  const b = S.brush[drag.key]; if (!b || b[1] - b[0] < 0.02) delete S.brush[drag.key];
+  drag = null; render();
+});
+
+const ui = q3Controls(gd);
+ui.select('Survey year', D.years.map(y => [y, String(y)]), S.year, v => { S.year = +v; render(); });
+ui.select('Color lines by', [['split', 'High vs low access'], ['region', 'Region']], S.color, v => { S.color = v; render(); });
+ui.slider('High vs low access split', 70, 99, 1, S.split, v => v + '%', v => { S.split = v; render(); });
+ui.button('⇄ Reorder axes', () => { S.order = [S.order[1], S.order[2], S.order[0]]; render(); });
+ui.button('Clear brushes', () => { S.brush = {}; render(); });
+render();
+""").replace("__DATA__", json.dumps(viz3b_data, separators=(",", ":"), allow_nan=False))
+
+fig.show(post_script=viz3b_script, config=dict(displaylogo=False, responsive=True, modeBarButtonsToRemove=Q3_MODEBAR_OFF))
+```
+
+### Column {width=30%}
+
+::: {.card title="How to read this chart and what each indicator means"}
+**Question:** Do countries with low electricity access also wait longer for a connection and lose more sales to outages?
+
+- **One line per country** crosses three vertical axes. A line that starts low on access and ends high on days and outage loss is a country where service is poor on every measure.
+- **Color** splits countries at an access threshold you choose (default 90%), or colors them by region.
+- **Brushing:** drag along an axis to keep only countries in that range. Combine brushes on several axes to ask, for example, which countries with under 90% access still have low outage losses.
+
+| Indicator | What it measures |
+|---|---|
+| `EG.ELC.ACCS.ZS` Access to electricity (%) | Share of the population with access to electricity. |
+| `IC.ELC.TIME` Time required to get electricity (days) | Days a small business needs to get a new connection. |
+| `IC.FRM.OUTG.ZS` Value lost to outages (% of sales) | Value lost to electrical outages, as a % of sales, for firms that were affected (World Bank Enterprise Surveys). |
+
+**Interactivity:** **Survey year** switches between the four years with enough outage data. **Reorder axes** rotates the axis order, which puts a different pair of measures next to each other. **Clear brushes** resets the selection.
+
+**Caution:** outage loss comes from firm surveys in only some countries each year, so the set of countries changes between years. Compare patterns within a year, not exact values across years.
+:::
+
+## Row {height=300px}
+
+```{python}
+#| label: q3-trends
+#| title: "Trends in the data: connection speed, access and outage cost"
+
+s = q3_stats
+display(Markdown(f"""
+- **Connections got faster as access expanded:** among the **{s['n_both']}** countries with data in both years, the median wait for a new connection fell from **{s['med0']:.0f}** days in 2009 to **{s['med1']:.0f}** days in 2019, and **{s['faster']}** of them are faster.
+- **Access and connection speed are only loosely linked:** in 2019 the rank correlation between electricity access and days to connect is **{s['rho19']:+.2f}** across **{s['n19']}** countries. Higher access goes with slightly shorter waits, but many countries with near-universal access still wait a long time, and a few (the red dots) connect far faster than their peers.
+- **Outage losses are higher where access is lower:** in 2009 the median loss was **{s['out2009']['lo']:.1f}%** of sales in countries with under 90% access (n={s['out2009']['n_lo']}) against **{s['out2009']['hi']:.1f}%** in the rest (n={s['out2009']['n_hi']}). Only **{s['out2019']['n_lo']}** countries in the 2019 survey sample are under 90% access, so the 2019 split ({s['out2019']['lo']:.1f}% vs {s['out2019']['hi']:.1f}%) is too small to rely on.
+"""))
+```
 # Question 4
 
 ## Row {height=70%}
