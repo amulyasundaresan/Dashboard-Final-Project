@@ -2543,20 +2543,653 @@ display(Markdown(f"""
 ```
 # Question 4
 
-## Row {height=70%}
-
 ```{python}
-#| title: Main Visualization for Question 4
+import pandas as pd
+import numpy as np
+import plotly.graph_objects as go
+import plotly.express as px
+import json
 
-# TODO: replace with your plot
+BASE = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/master"
+
+def load_data(folder):
+    df = pd.read_csv(f"{BASE}/{folder}/{folder}.csv")
+    df.columns = df.columns.str.replace(
+        "average_value_", "", regex=False
+    )
+    return df
+
+economy = load_data("economy-and-growth")
+
+meta = pd.read_csv(
+    f"{BASE}/climate-change/Metadata_Country_API_19_DS2_en_csv_v2_3053932.csv"
+)
+
+access_col = "Access to electricity (% of population)"
+gdp_col = "GDP per capita (constant 2010 US$)"
+
+for folder in ["energy-and-mining", "infrastructure",
+               "climate-change", "urban-development",
+               "environment"]:
+    try:
+        candidate = load_data(folder)
+        if access_col in candidate.columns:
+            electricity = candidate
+            break
+    except Exception:
+        continue
+else:
+    raise ValueError("Electricity indicator not found")
+
+data = electricity[
+    ["Country Name", "Country Code", "Year", access_col]
+].merge(
+    economy[["Country Code", "Year", gdp_col]],
+    on=["Country Code", "Year"]
+).merge(
+    meta[["Country Code", "Region", "IncomeGroup"]],
+    on="Country Code"
+)
+
+data = data.rename(columns={
+    access_col: "Access",
+    gdp_col: "GDP"
+})
+
+data = data.dropna(
+    subset=["Region", "IncomeGroup", "Access", "GDP", "Year"]
+)
+
+data = data[data["GDP"] > 0].copy()
+data = data[data["Access"].between(0, 100)].copy()
+data["Year"] = data["Year"].astype(int)
+
+data = data.drop_duplicates(["Country Code", "Year"])
+data = data[data["Year"].between(1990, 2020)]
 ```
 
-## Row {height=30%}
+## Viz 7: Do wealthier countries have better access to electricity?
+
+Select a year, region, and income group to compare electricity access across countries. Select a specific region to view a detailed breakdown of individual countries.
 
 ```{python}
-#| title: Supporting Detail / Table
+from IPython.display import HTML, display
+from plotly.offline import get_plotlyjs
 
-# TODO: optional table or secondary chart
+records = data.to_json(orient="records")
+
+html7 = """
+<div style="padding:15px">
+
+<label>Year: </label>
+<select id="year7"></select>
+
+<label style="margin-left:15px">Region: </label>
+<select id="region7"></select>
+
+<label style="margin-left:15px">Income Group: </label>
+<select id="income7"></select>
+
+<p id="summary7"></p>
+<div id="box7"></div>
+<div id="bar7"></div>
+
+</div>
+
+<script>
+(function() {
+
+const data = __DATA__;
+
+const groups = [
+    "Low income",
+    "Lower middle income",
+    "Upper middle income",
+    "High income"
+];
+
+const colors = [
+    "#D55E00",
+    "#E69F00",
+    "#56B4E9",
+    "#0072B2"
+];
+
+const year = document.getElementById("year7");
+const region = document.getElementById("region7");
+const income = document.getElementById("income7");
+
+const years = [...new Set(data.map(d => d.Year))]
+    .sort((a,b) => a-b);
+
+years.forEach(y => year.add(new Option(y,y)));
+year.value = years[years.length-1];
+
+["All Regions", ...new Set(data.map(d => d.Region))]
+    .forEach(r => region.add(new Option(r,r)));
+
+["All Income Groups", ...groups]
+    .forEach(g => income.add(new Option(g,g)));
+
+function update() {
+
+    const rows = data.filter(d =>
+        d.Year === Number(year.value) &&
+        (region.value === "All Regions" ||
+         d.Region === region.value) &&
+        (income.value === "All Income Groups" ||
+         d.IncomeGroup === income.value)
+    );
+
+    document.getElementById("summary7").textContent =
+        rows.length + " countries with available data.";
+
+    const annotations = [];
+
+const boxes = groups.map((g,i) => {
+
+    const filtered = rows.filter(d =>
+        d.IncomeGroup === g
+    );
+
+    const values = filtered.map(d => d.Access)
+        .sort((a,b) => a-b);
+
+    if (values.length > 0) {
+
+        const mid = Math.floor(values.length / 2);
+
+        const median = values.length % 2
+            ? values[mid]
+            : (values[mid-1] + values[mid]) / 2;
+
+        annotations.push({
+            x: g,
+            y: Math.max(...values) + 3,
+            text: "<b>Median: " +
+                  median.toFixed(1) + "%</b>",
+            showarrow: false,
+            font: {
+                size: 15,
+                color: colors[i]
+            }
+        });
+    }
+
+    return {
+        type: "box",
+        name: g,
+        y: filtered.map(d => d.Access),
+        text: filtered.map(d => d["Country Name"]),
+        customdata: filtered.map(d => d.GDP),
+        boxpoints: "all",
+        jitter: 0.25,
+        pointpos: -1.5,
+        line: {
+            color: colors[i],
+            width: 3
+        },
+        marker: {
+            color: colors[i],
+            size: 7,
+            opacity: 0.75
+        },
+        hovertemplate:
+            "%{text}<br>" +
+            "Electricity access: %{y:.1f}%<br>" +
+            "GDP per capita: $%{customdata:,.0f}" +
+            "<extra></extra>"
+    };
+});
+
+Plotly.react("box7", boxes, {
+
+    title: {
+        text: "Electricity Access by Income Group — " +
+              year.value,
+        font: {size: 24}
+    },
+
+    font: {
+        family: "Arial",
+        size: 15,
+        color: "#263238"
+    },
+
+    paper_bgcolor: "#FFFFFF",
+    plot_bgcolor: "#FFFFFF",
+
+    yaxis: {
+        title: {
+            text: "Population with Electricity Access (%)",
+            font: {size: 17}
+        },
+        range: [0,110],
+        ticksuffix: "%",
+        dtick: 20,
+        gridcolor: "#E5E7EB",
+        zeroline: false
+    },
+
+    xaxis: {
+        title: {
+            text: "World Bank Income Group",
+            font: {size: 17}
+        },
+        tickfont: {size: 14},
+        categoryorder: "array",
+        categoryarray: groups
+    },
+
+    annotations: annotations,
+    showlegend: false,
+    height: 520,
+    margin: {
+        l: 100,
+        r: 30,
+        t: 85,
+        b: 85
+    }
+
+}, {
+    responsive: true,
+    displaylogo: false
+});
+
+    const bar = document.getElementById("bar7");
+
+    if (region.value === "All Regions") {
+        Plotly.purge(bar);
+        bar.innerHTML =
+            "<p>Select a region to compare individual countries.</p>";
+        return;
+    }
+
+    const sorted = [...rows].sort(
+        (a,b) => a.Access-b.Access
+    );
+
+    Plotly.react("bar7", [{
+        type: "bar",
+        orientation: "h",
+        x: sorted.map(d => d.Access),
+        y: sorted.map(d => d["Country Name"]),
+        customdata: sorted.map(d => d.GDP),
+        marker: {
+            color: sorted.map(d =>
+                colors[groups.indexOf(d.IncomeGroup)]
+            )
+        },
+        hovertemplate:
+            "%{y}<br>" +
+            "Electricity access: %{x:.1f}%<br>" +
+            "GDP per capita: $%{customdata:,.0f}" +
+            "<extra></extra>"
+    }], {
+        title: "Electricity Access in " + region.value,
+        xaxis: {
+            title: "Electricity Access (%)",
+            range: [0,105]
+        },
+        yaxis: {
+            automargin: true
+        },
+        height: Math.max(350,sorted.length*25+100),
+        margin: {l:150,t:70,b:60}
+    }, {
+        responsive: true,
+        displaylogo: false
+    });
+}
+
+[year,region,income].forEach(el =>
+    el.addEventListener("change",update)
+);
+
+update();
+
+})();
+</script>
+"""
+
+display(HTML(
+    "<script>" + get_plotlyjs() + "</script>" +
+    html7.replace("__DATA__",records)
+))
 ```
+
+**How to read this chart:** The middle line of each box represents median electricity access, while the box represents the middle 50% of countries. Individual points represent countries.
+
+Electricity access is measured as the percentage of a country's population with access to electricity. GDP per capita is measured in constant 2010 US dollars. Income classifications are taken from the World Bank metadata and held fixed across years.
+
+Selecting a region displays an additional chart comparing individual countries with available data.
+
+## Viz 8: Which countries improved electricity access while increasing GDP per capita?
+
+Select a starting and ending year to compare countries that experienced both economic growth and improvements in electricity access. Filter by region or country and sort by either measure of improvement.
+
+```{python}
+html8 = """
+<div style="padding:20px; font-family:Arial;">
+
+<label>Start Year: </label>
+<select id="start8"></select>
+
+<label style="margin-left:15px">End Year: </label>
+<select id="end8"></select>
+
+<label style="margin-left:15px">Region: </label>
+<select id="region8"></select>
+
+<br><br>
+
+<label>Country: </label>
+<select id="country8"></select>
+
+<label style="margin-left:15px">Sort By: </label>
+<select id="sort8">
+<option value="access">Electricity Access Improvement</option>
+<option value="gdp">GDP Per Capita Growth</option>
+</select>
+
+<p id="summary8"></p>
+
+<div id="dumbbell8"></div>
+</div>
+
+<script>
+(function() {
+
+const data = __DATA__;
+
+const years = [...new Set(data.map(d => d.Year))]
+    .sort((a,b) => a-b);
+
+const start = document.getElementById("start8");
+const end = document.getElementById("end8");
+const region = document.getElementById("region8");
+const country = document.getElementById("country8");
+const sort = document.getElementById("sort8");
+const summary = document.getElementById("summary8");
+
+years.forEach(y => {
+    start.add(new Option(y,y));
+    end.add(new Option(y,y));
+});
+
+start.value = years.includes(2000)
+    ? 2000 : years[0];
+
+end.value = years[years.length-1];
+
+["All Regions", ...new Set(data.map(d => d.Region))]
+    .forEach(r => region.add(new Option(r,r)));
+
+function update() {
+
+    const a = Number(start.value);
+    const b = Number(end.value);
+
+    if (a >= b) {
+        summary.textContent =
+            "Please select an end year after the start year.";
+        Plotly.purge("dumbbell8");
+        return;
+    }
+
+    const first = new Map(
+        data.filter(d => d.Year === a)
+        .map(d => [d["Country Code"],d])
+    );
+
+    let rows = data.filter(d => d.Year === b)
+        .map(d => {
+
+        const old = first.get(d["Country Code"]);
+
+        if (!old || old.GDP <= 0) return null;
+
+        return {
+            name: d["Country Name"],
+            region: d.Region,
+            startAccess: old.Access,
+            endAccess: d.Access,
+            accessChange: d.Access-old.Access,
+            gdpGrowth: (d.GDP/old.GDP-1)*100
+        };
+
+    }).filter(d =>
+        d &&
+        d.accessChange > 0 &&
+        d.gdpGrowth > 0 &&
+        (region.value === "All Regions" ||
+         d.region === region.value)
+    );
+
+    const previous = country.value || "All";
+
+country.innerHTML = "";
+
+country.add(
+    new Option("Top 15 Countries","All")
+);
+
+country.add(
+    new Option("All Qualifying Countries","Every")
+);
+
+const availableCountries = [...new Set(
+    data.filter(d =>
+        region.value === "All Regions" ||
+        d.Region === region.value
+    ).map(d => d["Country Name"])
+)].sort();
+
+availableCountries.forEach(n =>
+    country.add(new Option(n,n))
+);
+
+if ([...country.options].some(
+    o => o.value === previous
+)) {
+    country.value = previous;
+} else {
+    country.value = "All";
+}
+
+    const total = rows.length;
+
+    rows.sort((x,y) =>
+        sort.value === "access"
+        ? y.accessChange-x.accessChange
+        : y.gdpGrowth-x.gdpGrowth
+    );
+
+    if (country.value === "All") {
+        rows = rows.slice(0,15);
+    } else if (country.value !== "Every") {
+        rows = rows.filter(d =>
+            d.name === country.value
+        );
+    }
+
+    summary.textContent =
+        total + " countries improved both measures. " +
+        "Showing " + rows.length + ".";
+if (rows.length === 0) {
+
+    summary.textContent =
+        "No qualifying data for this selection. " +
+        "Try different years or another country.";
+
+    Plotly.purge("dumbbell8");
+    document.getElementById("dumbbell8").innerHTML = "";
+
+    return;
+}
+    const lineX = [];
+    const lineY = [];
+
+    rows.forEach(d => {
+        lineX.push(
+            d.startAccess,d.endAccess,null
+        );
+        lineY.push(
+            d.name,d.name,null
+        );
+    });
+
+    const details = rows.map(d => [
+        d.startAccess,
+        d.endAccess,
+        d.accessChange,
+        d.gdpGrowth
+    ]);
+
+    const hover =
+        "<b>%{y}</b><br>" +
+        a + " Access: %{customdata[0]:.1f}%<br>" +
+        b + " Access: %{customdata[1]:.1f}%<br>" +
+        "Improvement: %{customdata[2]:.1f} percentage points<br>" +
+        "Real GDP per capita growth: %{customdata[3]:.1f}%" +
+        "<extra></extra>";
+
+    Plotly.react("dumbbell8", [
+
+        {
+            type: "scatter",
+            mode: "lines",
+            x: lineX,
+            y: lineY,
+            line: {
+                color: "#9CA3AF",
+                width: 4
+            },
+            hoverinfo: "skip",
+            showlegend: false
+        },
+
+        {
+            type: "scatter",
+            mode: "markers",
+            name: String(a),
+            x: rows.map(d => d.startAccess),
+            y: rows.map(d => d.name),
+            customdata: details,
+            marker: {
+                color: "#56B4E9",
+                size: 13
+            },
+            hovertemplate: hover
+        },
+
+        {
+            type: "scatter",
+            mode: "markers+text",
+            name: String(b),
+            x: rows.map(d => d.endAccess),
+            y: rows.map(d => d.name),
+            customdata: details,
+            text: rows.map(d =>
+                "+" + d.accessChange.toFixed(1) + " pp"
+            ),
+            textposition: "middle right",
+            textfont: {
+                size: 13,
+                color: "#0072B2"
+            },
+            marker: {
+                color: "#0072B2",
+                size: 13
+            },
+            hovertemplate: hover
+        }
+
+    ], {
+
+        title: {
+            text: "Electricity Access Improvements: " +
+                  a + "–" + b,
+            font: {size: 24}
+        },
+
+        font: {
+            family: "Arial",
+            size: 15,
+            color: "#263238"
+        },
+
+        paper_bgcolor: "#FFFFFF",
+        plot_bgcolor: "#FFFFFF",
+
+        xaxis: {
+            title: {
+                text: "Population with Electricity Access (%)",
+                font: {size:17}
+            },
+            range: [0,115],
+            tickvals: [0,20,40,60,80,100],
+            ticksuffix: "%",
+            gridcolor: "#E5E7EB"
+        },
+
+        yaxis: {
+            autorange: "reversed",
+            categoryorder: "array",
+            categoryarray: rows.map(d => d.name),
+            automargin: true
+        },
+
+    legend: {
+    orientation: "v",
+    x: 1.02,
+    xanchor: "left",
+    y: 1,
+    yanchor: "top",
+    font: {size:14},
+    itemclick: false,
+    itemdoubleclick: false
+},
+
+height: Math.max(
+    550,rows.length*42+240
+),
+
+margin: {
+    l:180,
+    r:150,
+    t:100,
+    b:90
+}
+
+   }, {
+    responsive: true,
+    displaylogo: false,
+    displayModeBar: false
+});
+}
+
+[start,end,region,country,sort].forEach(el =>
+    el.addEventListener("change",update)
+);
+
+update();
+
+})();
+</script>
+"""
+
+display(HTML(
+    html8.replace("__DATA__",records)
+))
+```
+
+**How to read this chart:** Each horizontal line represents a country. The light blue dot represents electricity access in the starting year, while the dark blue dot represents access in the ending year. Longer lines indicate greater improvements.
+
+Electricity access improvement is calculated by subtracting the starting percentage from the ending percentage and is measured in percentage points (pp).
+
+Real GDP per capita growth is calculated as (Ending GDP per capita / Starting GDP per capita - 1) × 100.
+
+Only countries with available data for both selected years and positive growth in both measures are included. These improvements show an association between electricity access and economic growth, not necessarily causation.
 
 
