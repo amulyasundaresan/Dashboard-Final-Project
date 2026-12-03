@@ -824,77 +824,1214 @@ fig.show(post_script=viz2_script, config=dict(displaylogo=False, responsive=True
 
 :::
 
-# Question 2
-
-## Row {height=70%}
-
 ```{python}
-#| title: Main Visualization for Question 2
+
+#| label: hd-data
+
+#| include: false
+
+
+
+import json
+
+import numpy as np
 
 import pandas as pd
-import plotly.express as px
 
-env_url = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/refs/heads/master/environment/environment.csv"
-elec_url = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/refs/heads/master/urban-development/urban-development.csv"
+import plotly.graph_objects as go
 
-env_df = pd.read_csv(env_url)
-elec_df = pd.read_csv(elec_url)
+from IPython.display import HTML, Markdown, display
 
-co2_col = "average_value_Adjusted savings: carbon dioxide damage (current US$)"
-elec_col = "average_value_Access to electricity, urban (% of urban population)"
 
-df = pd.merge(
-    env_df[["Country Name", "Year", co2_col]],
-    elec_df[["Country Name", "Year", elec_col]],
-    on=["Country Name", "Year"],
-    how="left",
-)
 
-df["Year"] = pd.to_numeric(df["Year"], errors="coerce")
-df[co2_col] = pd.to_numeric(df[co2_col], errors="coerce")
-df[elec_col] = pd.to_numeric(df[elec_col], errors="coerce")
+# Reuse group palette/style from setup (with safe fallback if run standalone)
 
-regions = {
-    "China": "East Asia and Pacific",
-    "United Kingdom": "Europe and Central Asia",
-    "Brazil": "Latin America and the Caribbean",
-    "Morocco": "Middle East, North Africa, Afghanistan and Pakistan",
-    "United States": "North America",
-    "India": "South Asia",
-    "Nigeria": "Sub-Saharan Africa",
+_PAL = globals().get("PALETTE", {
+
+    "blue": "#0072B2", "vermillion": "#D55E00", "bluish_green": "#009E73",
+
+    "reddish_purple": "#CC79A7", "orange": "#E69F00", "sky_blue": "#56B4E9",
+
+})
+
+_STY = globals().get("STYLE", {
+
+    "ink": "#222222", "ink_2": "#555555", "grid": "#e8e8e8", "axis": "#b8b8b8", "wash": "#f1f1f1",
+
+})
+
+HD_INK, HD_INK2, HD_GRID, HD_AXIS, HD_WASH = _STY["ink"], _STY["ink_2"], _STY["grid"], _STY["axis"], _STY["wash"]
+
+
+
+HD_BASE = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/master"
+
+HD_COLS = {
+
+    "kt": "CO2 emissions (kt)",
+
+    "el": "Access to electricity, urban (% of urban population)",
+
+    "water": "People using at least basic drinking water services (% of population)",
+
+    "pm": "PM2.5 air pollution, mean annual exposure (micrograms per cubic meter)",
+
+    "upop": "Urban population",
+
+    "upct": "Urban population (% of total population)",
+
 }
 
-plot_df = df[
-    df["Country Name"].isin(regions.keys())
-    & (df["Year"] >= 1960)
-    & (df["Year"] <= 2020)
-    & (df["Year"] % 5 == 0)
-].dropna(subset=[co2_col]).copy()
 
-plot_df["Region"] = plot_df["Country Name"].map(regions)
 
-plot_df["Rank"] = plot_df.groupby("Year")[co2_col].rank(ascending=False)
+def hd_load(folder):
 
-fig = px.line(
-    plot_df.sort_values("Year"),
-    x="Year",
-    y="Rank",
-    color="Country Name",
-    markers=True,
-    hover_data=["Region", co2_col, elec_col],
-    title="CO2 Rank & Urban Electricity Access Across 7 Representative Countries (1960–2020)",
+    df = pd.read_csv(f"{HD_BASE}/{folder}/{folder}.csv")
+
+    df.columns = [c.replace("average_value_", "", 1) for c in df.columns]
+
+    df = df.dropna(subset=["Year"]).copy()
+
+    df["Year"] = df["Year"].astype(int)
+
+    return df.drop_duplicates(["Country Code", "Year"])
+
+
+
+hd_climate, hd_urban, hd_env = hd_load("climate-change"), hd_load("urban-development"), hd_load("environment")
+
+hd_meta = pd.read_csv(f"{HD_BASE}/climate-change/Metadata_Country_API_19_DS2_en_csv_v2_3053932.csv")
+
+
+
+# Merge the three topic files + country metadata, keeping real countries only (Region != NaN)
+
+hd_panel = (
+
+    hd_climate[["Country Code", "Year", HD_COLS["kt"]]]
+
+    .merge(hd_urban[["Country Code", "Year", HD_COLS["el"], HD_COLS["pm"], HD_COLS["upop"], HD_COLS["upct"]]],
+
+           on=["Country Code", "Year"], how="outer")
+
+    .merge(hd_env[["Country Code", "Year", HD_COLS["water"]]], on=["Country Code", "Year"], how="outer")
+
+    .merge(hd_meta[["Country Code", "Region", "IncomeGroup"]], on="Country Code", how="left")
+
 )
 
-fig.show()
+hd_panel = hd_panel[hd_panel["Region"].notna() & hd_panel["Year"].between(1960, 2020)].rename(columns={
+
+    HD_COLS["kt"]: "kt", HD_COLS["el"]: "el", HD_COLS["water"]: "water",
+
+    HD_COLS["pm"]: "pm", HD_COLS["upop"]: "upop", HD_COLS["upct"]: "upct",
+
+}).copy()
+
+hd_panel["pop"] = np.where(hd_panel["upct"] > 0, hd_panel["upop"] / (hd_panel["upct"] / 100), np.nan)
+
+
+
+hd_names = (pd.concat([d[["Country Code", "Country Name"]] for d in (hd_climate, hd_urban, hd_env)])
+
+            .drop_duplicates("Country Code").set_index("Country Code")["Country Name"])
+
+hd_info = hd_panel.drop_duplicates("Country Code").set_index("Country Code")[["Region", "IncomeGroup"]]
+
+HD_ALL_YEARS = list(range(1960, 2021))
+
+hd_wide = {m: hd_panel.pivot_table(index="Country Code", columns="Year", values=m, aggfunc="mean")
+
+              .reindex(index=hd_info.index, columns=HD_ALL_YEARS)
+
+           for m in ("kt", "el", "water", "pm", "pop")}
+
+
+
+HD_SHORT = {"Russian Federation": "Russia", "Iran, Islamic Rep.": "Iran", "Egypt, Arab Rep.": "Egypt",
+
+            "Korea, Rep.": "South Korea", "Korea, Dem. People's Rep.": "North Korea", "Venezuela, RB": "Venezuela",
+
+            "Congo, Dem. Rep.": "DR Congo", "Congo, Rep.": "Congo", "Yemen, Rep.": "Yemen",
+
+            "Gambia, The": "Gambia", "Bahamas, The": "Bahamas", "Hong Kong SAR, China": "Hong Kong",
+
+            "Kyrgyz Republic": "Kyrgyzstan", "Slovak Republic": "Slovakia", "Lao PDR": "Laos",
+
+            "Micronesia, Fed. Sts.": "Micronesia", "Syrian Arab Republic": "Syria", "Turkiye": "Turkey"}
+
+hd_short = lambda n: HD_SHORT.get(n, n)
+
+hd_clean = lambda v, d=4: None if (v is None or pd.isna(v) or np.isinf(v)) else float(f"{v:.{d}g}")
+
+hd_med = lambda s: float(s.dropna().median()) if len(s.dropna()) else float("nan")
+
+
+
+HD_REGIONS = sorted(hd_info["Region"].unique())
+
+HD_REGION_COLORS = {
+
+    "East Asia & Pacific": _PAL["vermillion"], "Europe & Central Asia": _PAL["blue"],
+
+    "Latin America & Caribbean": _PAL["bluish_green"], "Middle East & North Africa": _PAL["orange"],
+
+    "North America": _PAL["sky_blue"], "South Asia": _PAL["reddish_purple"], "Sub-Saharan Africa": HD_INK,
+
+}
+
+
+
+def hd_tiles(tiles):
+
+    cells = "".join(
+
+        f"<div style='flex:1 1 210px;border-left:5px solid {c};background:#fafafa;padding:8px 12px;border-radius:3px;'>"
+
+        f"<div style='font-size:11.5px;color:{HD_INK2};'>{lbl}</div>"
+
+        f"<div style='font-size:24px;font-weight:600;color:{HD_INK};line-height:1.25;'>{big}</div>"
+
+        f"<div style='font-size:11px;color:{HD_INK2};'>{sub}</div></div>"
+
+        for lbl, big, sub, c in tiles
+
+    )
+
+    display(HTML(f"<div style=\"display:flex;flex-wrap:wrap;gap:10px;font-family:'Segoe UI',sans-serif;\">{cells}</div>"))
+
+
+
+# Compact shared HTML control bar for both interactive charts
+
+HD_CTRL_JS = r"""
+
+function makeControls(gd) {
+
+  const bar = document.createElement('div');
+
+  bar.style.cssText = 'position:absolute;z-index:20;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:flex-end;font:12px "Segoe UI",sans-serif;color:#222;';
+
+  const host = gd.querySelector('.svg-container') || gd;
+
+  host.style.position = 'relative'; host.appendChild(bar);
+
+  const place = () => { const s = gd._fullLayout?._size; if (s) { bar.style.left = s.l+'px'; bar.style.top = '8px'; bar.style.width = s.w+'px'; } };
+
+  gd.on('plotly_afterplot', place); place();
+
+  const box = lbl => {
+
+    const w = document.createElement('div');
+
+    w.innerHTML = `<div style="font-size:11px;font-weight:600;color:#555;margin-bottom:2px;">${lbl}</div>`;
+
+    bar.appendChild(w); return w;
+
+  };
+
+  return {
+
+    select(lbl, opts, val, cb) {
+
+      const s = document.createElement('select');
+
+      s.style.cssText = 'height:28px;padding:2px 6px;border:1px solid #b8b8b8;border-radius:3px;background:#fff;font:inherit;';
+
+      opts.forEach(o => s.add(new Option(o, o))); s.value = val;
+
+      s.onchange = () => cb(s.value); box(lbl).appendChild(s); return s;
+
+    },
+
+    buttons(lbl, opts, val, cb) {
+
+      const w = box(lbl), row = document.createElement('div'), btns = [];
+
+      row.style.display = 'inline-flex';
+
+      const set = v => btns.forEach(([ov, b], i) => {
+
+        const on = ov === v;
+
+        b.style.cssText = `height:28px;padding:2px 9px;border:1px solid ${on?'#0072B2':'#b8b8b8'};background:${on?'#e8f1fa':'#fff'};font:inherit;font-weight:${on?600:400};cursor:pointer;${i?'margin-left:-1px;':''}border-radius:${i===0?'3px 0 0 3px':i===opts.length-1?'0 3px 3px 0':'0'};`;
+
+      });
+
+      opts.forEach(([ov, txt]) => {
+
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = txt;
+
+        b.onclick = () => { set(ov); cb(ov); }; btns.push([ov, b]); row.appendChild(b);
+
+      });
+
+      set(val); w.appendChild(row); return { set };
+
+    },
+
+    button(txt, cb) {
+
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = txt;
+
+      b.style.cssText = 'height:28px;padding:2px 10px;border:1px solid #b8b8b8;border-radius:3px;background:#fff;font:inherit;cursor:pointer;';
+
+      b.onclick = cb; box('\u00a0').appendChild(b);
+
+    },
+
+    search(lbl, ph, cb) {
+
+      const id = 'dl' + Math.random().toString(36).slice(2), inp = document.createElement('input'), dl = document.createElement('datalist');
+
+      dl.id = id; inp.setAttribute('list', id); inp.type = 'search'; inp.placeholder = ph;
+
+      inp.style.cssText = 'height:28px;width:180px;padding:2px 8px;border:1px solid #b8b8b8;border-radius:3px;font:inherit;';
+
+      inp.onchange = () => { if (cb(inp.value.trim())) inp.blur(); };
+
+      const w = box(lbl); w.append(inp, dl);
+
+      return { inp, setOpts: ns => { dl.innerHTML = ns.map(n => `<option value="${n}">`).join(''); } };
+
+    },
+
+  };
+
+}
+
+"""
+
+HD_MODEBAR_OFF = ["zoom2d", "pan2d", "select2d", "lasso2d", "autoScale2d", "zoomIn2d", "zoomOut2d", "resetScale2d"]
+
 ```
 
-## Row {height=30%}
+
 
 ```{python}
-#| title: Supporting Detail / Table
 
-# TODO: optional table or secondary chart
+#| label: hd-q1-data
+
+#| include: false
+
+
+
+HD_YEARS = list(range(1960, 2019))
+
+HD_OVERVIEW, HD_INCOME_VIEW = "Region leaders (one per region)", "Income groups (total CO₂)"
+
+HD_INCOME = ["High income", "Upper middle income", "Lower middle income", "Low income"]
+
+HD_INC_COLORS = dict(zip(HD_INCOME, [_PAL["blue"], _PAL["bluish_green"], _PAL["orange"], _PAL["vermillion"]]))
+
+HD_CYCLE = [_PAL[k] for k in ("blue", "vermillion", "bluish_green", "orange", "sky_blue", "reddish_purple")] + [HD_INK]
+
+HD_ELEC_SCALE = [[0, "#00224e"], [0.25, "#35456c"], [0.5, "#666970"], [0.75, "#a69d75"], [1, "#fee838"]]
+
+
+
+hd_cov, hd_kt18 = hd_wide["kt"][HD_YEARS].notna().sum(axis=1), hd_wide["kt"][2018]
+
+def hd_top(region, n, min_y):
+
+    codes = [c for c in hd_info.index[hd_info["Region"] == region] if hd_cov[c] >= min_y and hd_kt18[c] > 0]
+
+    return sorted(codes, key=lambda c: -hd_kt18[c])[:n]
+
+
+
+hd_ent, hd_views = {}, {HD_OVERVIEW: [], HD_INCOME_VIEW: []}
+
+def hd_add(code):
+
+    if code not in hd_ent:
+
+        hd_ent[code] = dict(name=hd_short(hd_names[code]), region=hd_info.at[code, "Region"],
+
+                            **{k: [hd_clean(hd_wide[k].at[code, y]) for y in HD_YEARS] for k in ("kt", "el")})
+
+
+
+for r in HD_REGIONS:
+
+    top1 = hd_top(r, 1, 45)
+
+    if top1:
+
+        hd_add(top1[0])
+
+        hd_views[HD_OVERVIEW].append({"id": top1[0], "color": HD_REGION_COLORS[r]})
+
+    base = HD_REGION_COLORS[r]
+
+    cyc = [base] + [c for c in HD_CYCLE if c != base]
+
+    hd_views[r] = []
+
+    for k, c in enumerate(hd_top(r, 6, 25)):
+
+        hd_add(c)
+
+        hd_views[r].append({"id": c, "color": cyc[k]})
+
+
+
+for g in HD_INCOME:
+
+    mems = hd_info.index[hd_info["IncomeGroup"] == g]
+
+    hd_ent["G:" + g] = dict(
+
+        name=g, region=None,
+
+        kt=[hd_clean(hd_wide["kt"].loc[mems, y].sum(min_count=1)) for y in HD_YEARS],
+
+        el=[hd_clean(hd_wide["el"].loc[mems, y].median()) for y in HD_YEARS],
+
+    )
+
+    hd_views[HD_INCOME_VIEW].append({"id": "G:" + g, "color": HD_INC_COLORS[g]})
+
+
+
+HD_VIEW_NAMES = [HD_OVERVIEW] + HD_REGIONS + [HD_INCOME_VIEW]
+
+HD_N_SLOTS = max(len(v) for v in hd_views.values())
+
+hd_viz1_data = dict(years=HD_YEARS, view_names=HD_VIEW_NAMES, views=hd_views, ent=hd_ent,
+
+                    n_slots=HD_N_SLOTS, scale=HD_ELEC_SCALE, cmin=30, cmax=100)
+
+
+
+# Q1 summary stats (overall CO2 in kt & urban electricity access, 1990 -> 2018)
+
+HD_Y0, HD_Y1 = 1990, 2018
+
+_el, _kt = hd_wide["el"], hd_wide["kt"]
+
+hd_el_pair, hd_kt_pair = _el[[HD_Y0, HD_Y1]].dropna(), _kt[[HD_Y0, HD_Y1]].dropna()
+
+hd_dev = hd_info.index[hd_info["IncomeGroup"] == "High income"]
+
+hd_dvg = hd_info.index[hd_info["IncomeGroup"].notna() & (hd_info["IncomeGroup"] != "High income")]
+
+hd_low = hd_info.index[hd_info["IncomeGroup"] == "Low income"]
+
+hd_kt_chg = (hd_kt_pair[HD_Y1] / hd_kt_pair[HD_Y0] - 1)[hd_kt_pair[HD_Y0] > 0] * 100
+
+hd_gain = hd_el_pair[HD_Y1] - hd_el_pair[HD_Y0]
+
+hd_big = [c for c in hd_gain.index[hd_gain >= 10] if c in hd_kt_chg.index]
+
+hd_univ = [c for c in hd_el_pair.index[(hd_el_pair[HD_Y0] >= 99) & (hd_el_pair[HD_Y1] >= 99)] if c in hd_kt_chg.index]
+
+hd_n99 = [int((hd_el_pair[y] >= 99).sum()) for y in (HD_Y0, HD_Y1)]
+
+hd_tot0, hd_tot1 = float(_kt[HD_Y0].sum()), float(_kt[HD_Y1].sum())
+
+hd_dev_tot0, hd_dev_tot1 = float(_kt.loc[hd_dev, HD_Y0].sum()), float(_kt.loc[hd_dev, HD_Y1].sum())
+
+hd_dvg_tot0, hd_dvg_tot1 = float(_kt.loc[hd_dvg, HD_Y0].sum()), float(_kt.loc[hd_dvg, HD_Y1].sum())
+
+
+
+hd_q1 = dict(
+
+    el0=hd_med(hd_el_pair[HD_Y0]), el1=hd_med(hd_el_pair[HD_Y1]),
+
+    tot0_mt=hd_tot0 / 1000, tot1_mt=hd_tot1 / 1000,
+
+    dev_chg=(hd_dev_tot1 / hd_dev_tot0 - 1) * 100, dvg_chg=(hd_dvg_tot1 / hd_dvg_tot0 - 1) * 100,
+
+    dvg_share0=hd_dvg_tot0 / hd_tot0 * 100, dvg_share1=hd_dvg_tot1 / hd_tot1 * 100,
+
+    low_el0=hd_med(_el.loc[_el.index.intersection(hd_low), HD_Y0]),
+
+    low_el1=hd_med(_el.loc[_el.index.intersection(hd_low), HD_Y1]),
+
+    big_n=len(hd_big), big_rose=int((hd_kt_chg[hd_big] > 0).sum()), big_med=hd_med(hd_kt_chg[hd_big]),
+
+    univ_n=len(hd_univ), univ_cut=int((hd_kt_chg[hd_univ] < 0).sum()), univ_med=hd_med(hd_kt_chg[hd_univ]),
+
+)
+
 ```
+
+
+
+```{python}
+
+#| label: hd-q2-data
+
+#| include: false
+
+
+
+HD_Q2_END, HD_Q2_STARTS = 2017, [2000, 2005, 2010]
+
+HD_W_YEARS, HD_PM_YEARS = list(range(2000, 2021)), list(range(1990, 2018))
+
+
+
+def hd_q2_table(start):
+
+    t = pd.DataFrame({
+
+        "w0": hd_wide["water"][start], "w1": hd_wide["water"][HD_Q2_END],
+
+        "p0": hd_wide["pm"][start], "p1": hd_wide["pm"][HD_Q2_END], "pop": hd_wide["pop"][HD_Q2_END],
+
+    }).dropna(subset=["w0", "w1", "p0", "p1"])
+
+    t = t[t["p0"] > 0].copy()
+
+    t["dw"], t["dp"] = t["w1"] - t["w0"], t["p1"] - t["p0"]
+
+    t["pp"] = (t["p1"] / t["p0"] - 1) * 100
+
+    t["name"] = [hd_short(hd_names[c]) for c in t.index]
+
+    t["region"] = hd_info.loc[t.index, "Region"].values
+
+    t["income"] = hd_info.loc[t.index, "IncomeGroup"].fillna("Unclassified").values
+
+    return t.sort_values("name")
+
+
+
+hd_q2 = {s: hd_q2_table(s) for s in HD_Q2_STARTS}
+
+hd_q2_records = {
+
+    str(s): [[c, r["name"], r["region"], r["income"], hd_clean(r["w0"]), hd_clean(r["w1"]),
+
+              hd_clean(r["dw"]), hd_clean(r["p0"]), hd_clean(r["p1"]), hd_clean(r["dp"]),
+
+              hd_clean(r["pp"]), hd_clean(r["pop"])] for c, r in t.iterrows()]
+
+    for s, t in hd_q2.items()
+
+}
+
+_q2_codes = sorted(set().union(*[set(t.index) for t in hd_q2.values()]))
+
+hd_q2_series = {c: {"w": [hd_clean(hd_wide["water"].at[c, y]) for y in HD_W_YEARS],
+
+                    "pm": [hd_clean(hd_wide["pm"].at[c, y]) for y in HD_PM_YEARS]} for c in _q2_codes}
+
+_t2000 = hd_q2[2000]
+
+HD_Q2_DEFAULT = "IND" if "IND" in _t2000.index else _t2000["dw"].idxmax()
+
+HD_SIZEREF = 2 * max(t["pop"].max() for t in hd_q2.values()) / (52 ** 2)
+
+hd_viz2_data = dict(records=hd_q2_records, series=hd_q2_series, w_years=HD_W_YEARS, pm_years=HD_PM_YEARS,
+
+                    starts=HD_Q2_STARTS, end=HD_Q2_END, regions=HD_REGIONS,
+
+                    sizeref=HD_SIZEREF, default_country=HD_Q2_DEFAULT)
+
+hd_q2_stats = dict(
+
+    n=len(_t2000), both=int(((_t2000["dw"] > 0) & (_t2000["dp"] < 0)).sum()),
+
+    trade=int(((_t2000["dw"] > 0) & (_t2000["dp"] >= 0)).sum()),
+
+    med_dw=float(_t2000["dw"].median()), med_dp=float(_t2000["dp"].median()),
+
+    n_gap=int((_t2000["w0"] < 95).sum()),
+
+)
+
+```
+
+
+
+## Row {height=170px}
+
+
+
+```{python}
+
+#| label: hd-q1-tiles
+
+#| title: "Electricity access and total CO₂ at a glance"
+
+
+
+q = hd_q1
+
+hd_tiles([
+
+    ("Urban electricity access, median", f"{q['el0']:.0f}% → {q['el1']:.0f}%",
+
+     f"{HD_Y0} → {HD_Y1} · {len(hd_el_pair)} countries", _PAL["blue"]),
+
+    ("Global total CO₂ emissions", f"{q['tot0_mt']:,.0f} → {q['tot1_mt']:,.0f} Mt",
+
+     f"{HD_Y0} → {HD_Y1} (1 Mt = 1,000 kt)", _PAL["vermillion"]),
+
+    ("Countries with ≥ 99% urban access", f"{hd_n99[0]} → {hd_n99[1]}",
+
+     f"{HD_Y0} → {HD_Y1}, out of {len(hd_el_pair)} countries", _PAL["bluish_green"]),
+
+])
+
+```
+
+
+
+## Row {height=820px}
+
+
+
+### Column {width=70%}
+
+
+
+```{python}
+
+#| title: "Total CO₂ emissions and urban electricity access, 1960–2018"
+
+
+
+hd_N = HD_N_SLOTS
+
+hd_traces1 = (
+
+    [go.Scatter(x=[], y=[], mode="lines", connectgaps=False, hoverinfo="text", showlegend=False,
+
+                line=dict(width=2.4), hoverlabel=dict(align="left")) for _ in range(hd_N)]
+
+    + [go.Scatter(x=[], y=[], mode="markers+text", textposition="middle right", cliponaxis=False,
+
+                  textfont=dict(size=11.5, color=HD_INK), hoverinfo="skip", showlegend=False,
+
+                  marker=dict(size=8, line=dict(width=2))) for _ in range(hd_N)]
+
+    + [go.Scatter(x=[None], y=[None], mode="markers", hoverinfo="skip", showlegend=False,
+
+                  marker=dict(color=[30], colorscale=HD_ELEC_SCALE, cmin=30, cmax=100, showscale=True,
+
+                              colorbar=dict(orientation="h", x=0, xanchor="left", y=-0.125, yanchor="top",
+
+                                            len=0.35, thickness=11, ticksuffix="%", outlinewidth=0,
+
+                                            tickfont=dict(size=10.5, color=HD_INK2),
+
+                                            title=dict(text="Urban electricity access (%)", side="top",
+
+                                                       font=dict(size=11, color=HD_INK2)))))]
+
+)
+
+
+
+hd_fig1 = go.Figure(data=hd_traces1, layout=dict(
+
+    template="plotly_white", font=dict(family="Segoe UI, sans-serif", size=12, color=HD_INK),
+
+    margin=dict(l=70, r=25, t=105, b=128), hovermode="closest", dragmode=False,
+
+    hoverlabel=dict(bgcolor="white", bordercolor=HD_AXIS, font=dict(color=HD_INK, size=12)),
+
+    xaxis=dict(domain=[0, 1], range=[1958.5, 2028], tickvals=[1960, 1970, 1980, 1990, 2000, 2010, 2018],
+
+               fixedrange=True, gridcolor=HD_GRID, zeroline=False, title=dict(text="Year", font=dict(color=HD_INK2))),
+
+    yaxis=dict(range=[7.5, 0.5], fixedrange=True, gridcolor=HD_GRID, zeroline=False,
+
+               title=dict(text="Rank", font=dict(color=HD_INK2))),
+
+    shapes=[dict(type="rect", xref="x", yref="y domain", x0=1958.5, x1=1989.5, y0=0, y1=1,
+
+                 fillcolor=HD_WASH, line=dict(width=0), layer="below")],
+
+    annotations=[
+
+        dict(xref="x", yref="y domain", x=1974, y=0.985, xanchor="center", yanchor="top", showarrow=False,
+
+             font=dict(size=10.5, color=HD_INK2), text="No electricity data<br>before 1990 (hollow dots)"),
+
+        dict(xref="paper", yref="paper", x=0.38, y=-0.125, xanchor="left", yanchor="top", align="left",
+
+             showarrow=False, font=dict(size=11, color=HD_INK2),
+
+             text="Dot fill = urban electricity access; hollow = no data.<br>Line colour = region (or income group). CO₂ ends in 2018."),
+
+    ],
+
+))
+
+
+
+hd_js1 = (HD_CTRL_JS + r"""
+
+const gd = document.getElementById('{plot_id}'), D = __DATA__;
+
+const N = D.n_slots, T_NODE = N;
+
+const S = { view: D.view_names[0], mode: 'rank', focus: null };
+
+const fmtKt = v => v == null ? 'no data' : Math.round(v).toLocaleString('en-US') + ' kt';
+
+const fmtEl = v => v == null ? 'no data' : v.toFixed(1) + '%';
+
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+
+function scaleColor(v) {
+
+  const t = Math.min(1, Math.max(0, (v - D.cmin) / (D.cmax - D.cmin))), st = D.scale;
+
+  for (let i = 1; i < st.length; i++) if (t <= st[i][0]) {
+
+    const a = st[i - 1], b = st[i], u = (t - a[0]) / ((b[0] - a[0]) || 1), ca = rgb(a[1]), cb = rgb(b[1]);
+
+    return 'rgb(' + ca.map((x, k) => Math.round(x + (cb[k] - x) * u)).join(',') + ')';
+
+  }
+
+  return st[st.length - 1][1];
+
+}
+
+const entities = () => D.views[S.view].map(v => ({ ...D.ent[v.id], id: v.id, color: v.color }));
+
+
+
+function render() {
+
+  const E = entities(), n = E.length, yrs = D.years;
+
+  if (S.focus && !E.some(e => e.id === S.focus)) S.focus = null;
+
+  const slots = Array.from({ length: N }, (_, s) => s);
+
+  const arr = f => slots.map(s => E[s] ? f(E[s], s) : []);
+
+  const one = (f, d) => slots.map(s => E[s] ? f(E[s], s) : d);
+
+  const dim = e => (S.focus && S.focus !== e.id) ? 0.18 : 1;
+
+
+
+  const rank = E.map(() => yrs.map(() => null)), nPres = yrs.map(() => 0);
+
+  yrs.forEach((_, j) => {
+
+    const p = E.map((e, i) => [i, e.kt[j]]).filter(o => o[1] > 0).sort((a, b) => b[1] - a[1]);
+
+    nPres[j] = p.length; p.forEach((o, r) => rank[o[0]][j] = r + 1);
+
+  });
+
+  const Y = E.map((e, i) => yrs.map((_, j) => S.mode === 'rank' ? rank[i][j] : (e.kt[j] > 0 ? e.kt[j] : null)));
+
+  const last = Y.map(a => { for (let j = a.length - 1; j >= 0; j--) if (a[j] != null) return j; return -1; });
+
+
+
+  Plotly.restyle(gd, {
+
+    x: arr(() => yrs), y: arr((e, i) => Y[i]),
+
+    hovertext: arr((e, i) => yrs.map((yr, j) => Y[i][j] == null ? '' :
+
+      `<b>${e.name}</b> · ${yr}<br>Rank (total CO₂): #${rank[i][j]} of ${nPres[j]}<br>` +
+
+      `Total CO₂: ${fmtKt(e.kt[j])}<br>Urban electricity: ${fmtEl(e.el[j])}`)),
+
+    'line.color': one(e => e.color, '#fff'), 'line.width': one(e => S.focus === e.id ? 4.2 : 2.4, 2.4), opacity: one(dim, 1),
+
+  }, slots);
+
+
+
+  Plotly.restyle(gd, {
+
+    x: arr(() => yrs), y: arr((e, i) => Y[i]),
+
+    text: arr((e, i) => yrs.map((_, j) => j === last[i] ? e.name : '')),
+
+    'marker.size': arr((e, i) => yrs.map((yr, j) => Y[i][j] == null ? 0 :
+
+      (e.el[j] != null ? (j === last[i] ? 12 : (yr % 2 === 0 ? 9 : 0)) : (j === last[i] ? 6 : (yr % 10 === 0 ? 5 : 0))))),
+
+    'marker.color': arr(e => yrs.map((_, j) => e.el[j] != null ? scaleColor(e.el[j]) : '#fff')),
+
+    'marker.line.width': arr(e => yrs.map((_, j) => e.el[j] != null ? 2 : 1.2)),
+
+    'marker.line.color': one(e => e.color, '#fff'), opacity: one(dim, 1),
+
+  }, slots.map(s => T_NODE + s));
+
+
+
+  const upd = {};
+
+  if (S.mode === 'rank') {
+
+    const ticks = Array.from({ length: n }, (_, k) => k + 1);
+
+    Object.assign(upd, { 'yaxis.type': 'linear', 'yaxis.range': [n + 0.5, 0.5], 'yaxis.tickmode': 'array',
+
+      'yaxis.tickvals': ticks, 'yaxis.ticktext': ticks.map(r => '#' + r), 'yaxis.title.text': 'Rank (#1 = highest total CO₂)' });
+
+  } else {
+
+    const vals = Y.flat().filter(v => v != null);
+
+    Object.assign(upd, { 'yaxis.type': 'log', 'yaxis.tickmode': 'auto',
+
+      'yaxis.range': [Math.log10(Math.min(...vals) / 1.4), Math.log10(Math.max(...vals) * 1.4)],
+
+      'yaxis.title.text': 'Total CO₂ emissions (kt, log scale)' });
+
+  }
+
+  Plotly.relayout(gd, upd);
+
+}
+
+
+
+const ui = makeControls(gd);
+
+const viewSel = ui.select('View', D.view_names, S.view, v => { S.view = v; S.focus = null; render(); });
+
+const bMode = ui.buttons('Y-axis', [['rank', 'Rank (bump)'], ['value', 'Total CO₂ (log)']], S.mode, v => { S.mode = v; render(); });
+
+ui.button('↺ Reset', () => { Object.assign(S, { view: D.view_names[0], mode: 'rank', focus: null });
+
+  viewSel.value = S.view; bMode.set(S.mode); render(); });
+
+gd.on('plotly_click', ev => {
+
+  const p = ev.points?.[0]; if (!p) return;
+
+  const slot = p.curveNumber < N ? p.curveNumber : -1;
+
+  const e = entities()[slot]; if (!e) return;
+
+  if (S.view === D.view_names[0] && e.region) { S.view = e.region; S.focus = e.id; viewSel.value = S.view; }
+
+  else S.focus = S.focus === e.id ? null : e.id;
+
+  render();
+
+});
+
+render();
+
+""").replace("__DATA__", json.dumps(hd_viz1_data, separators=(",", ":"), allow_nan=False))
+
+
+
+hd_fig1.show(post_script=hd_js1, config=dict(displaylogo=False, responsive=True, modeBarButtonsToRemove=HD_MODEBAR_OFF))
+
+```
+
+
+
+### Column {width=30%}
+
+
+
+::: {.card title="How to read this chart and what each indicator means"}
+
+**Question:** How have access to electricity and total CO₂ emissions changed across countries from 1960 to 2018?
+
+
+
+- **Bump chart:** Each line is a country or income group ranked by total CO₂ emissions (`#1` = highest emitter). A rising line means a country is overtaking others.
+
+- **Dot colors:** Fill shows the share of the urban population with electricity (dark blue = low access, bright yellow = near 100%). Hollow dots indicate years before 1990, when World Bank electricity-access tracking began.
+
+
+
+| Code | Indicator | What it measures |
+
+|---|---|---|
+
+| `EN.ATM.CO2E.KT` | CO₂ emissions (kt) | Total carbon dioxide from burning fossil fuels (solid, liquid, gas, flaring) and cement manufacturing. |
+
+| `EG.ELC.ACCS.UR.ZS` | Urban electricity access (%) | Percentage of the urban population with access to electricity. |
+
+
+
+**Interactivity:** Use **View** to switch between regional leaders (one per region), a specific region's six largest emitters side by side, or World Bank income groups. Click any line in the overview to open its region, or click inside a region to focus on one country. Toggle **Y-axis** between rank and actual CO₂ values (log scale), or click **Reset** to return to the overview.
+
+:::
+
+
+
+## Row {height=340px}
+
+
+
+```{python}
+
+#| label: hd-q1-trends
+
+#| title: "Trends in the data: electricity access and overall CO₂ consumption"
+
+
+
+q = hd_q1
+
+display(Markdown(f"""
+
+- **Developing countries drove global CO₂ growth:** Between {HD_Y0} and {HD_Y1}, total CO₂ emissions in developing countries rose **{q['dvg_chg']:+.0f}%** (increasing their share of global emissions from **{q['dvg_share0']:.0f}%** to **{q['dvg_share1']:.0f}%**), while high-income countries changed by **{q['dev_chg']:+.0f}%**.
+
+- **Electricity access is catching up from the bottom:** Median urban electricity access in low-income countries climbed from **{q['low_el0']:.0f}%** ({HD_Y0}) to **{q['low_el1']:.0f}%** ({HD_Y1}).
+
+- **Expanding electricity access has gone alongside higher total CO₂:** Among the **{q['big_n']}** countries that gained at least 10 percentage points of urban electricity access, total CO₂ rose in **{q['big_rose']}** (median change **{q['big_med']:+.0f}%**).
+
+- **Universal access does not automatically raise CO₂:** Of the **{q['univ_n']}** countries already at ≥99% urban electricity access in both {HD_Y0} and {HD_Y1}, total CO₂ fell in **{q['univ_cut']}** (median change **{q['univ_med']:+.0f}%**).
+
+"""))
+
+```
+
+
+
+## Row {height=170px}
+
+
+
+```{python}
+
+#| label: hd-q2-tiles
+
+#| title: "Water access and air quality at a glance, 2000 → 2017"
+
+
+
+s = hd_q2_stats
+
+hd_tiles([
+
+    ("Countries compared", f"{s['n']}", f"with both indicators in 2000 & 2017 ({s['n_gap']} < 95% water)", _PAL["blue"]),
+
+    ("Both improved", f"{s['both']} ({s['both']/s['n']*100:.0f}%)", "water access up & PM2.5 down", _PAL["bluish_green"]),
+
+    ("Water up, air worse", f"{s['trade']} ({s['trade']/s['n']*100:.0f}%)", "water access up, PM2.5 rose", _PAL["vermillion"]),
+
+    ("Median country", f"{s['med_dw']:+.1f} pp water", f"PM2.5 changed by {s['med_dp']:+.1f} µg/m³", _PAL["reddish_purple"]),
+
+])
+
+```
+
+
+
+## Row {height=840px}
+
+
+
+### Column {width=70%}
+
+
+
+```{python}
+
+#| title: "Which countries improved drinking-water access relative to PM2.5 exposure?"
+
+
+
+R = len(HD_REGIONS)
+
+hd_hover2 = ("<b>%{customdata[1]}</b><br>%{customdata[2]} · %{customdata[3]}<br>"
+
+             "Water: %{customdata[4]:.1f}% → %{customdata[5]:.1f}% (<b>%{customdata[6]:+.1f} pp</b>)<br>"
+
+             "PM2.5: %{customdata[7]:.1f} → %{customdata[8]:.1f} µg/m³ (<b>%{customdata[9]:+.1f}</b>, %{customdata[10]:+.0f}%)<extra>click for history</extra>")
+
+hd_bub = dict(sizemode="area", sizeref=HD_SIZEREF, sizemin=4)
+
+hd_traces2 = (
+
+    [go.Scatter(mode="markers", showlegend=False, hoverinfo="skip",
+
+                marker=dict(color="rgba(150,150,150,0.22)", line=dict(width=0), **hd_bub))]
+
+    + [go.Scatter(mode="markers+text", name=r, hovertemplate=hd_hover2, textposition="top center",
+
+                  cliponaxis=False, textfont=dict(size=10.5, color=HD_INK),
+
+                  marker=dict(color=HD_REGION_COLORS[r], opacity=0.85, line=dict(color="white", width=1), **hd_bub))
+
+       for r in HD_REGIONS]
+
+    + [go.Scatter(mode="markers", showlegend=False, hoverinfo="skip",
+
+                  marker=dict(symbol="circle-open", color=HD_INK, line=dict(width=2.5))),
+
+       go.Scatter(xaxis="x2", yaxis="y2", mode="lines+markers", showlegend=False,
+
+                  line=dict(color=_PAL["bluish_green"], width=2.4), marker=dict(size=6),
+
+                  hovertemplate="%{x}: %{y:.1f}%<extra></extra>"),
+
+       go.Scatter(xaxis="x3", yaxis="y3", mode="lines+markers", showlegend=False, connectgaps=True,
+
+                  line=dict(color=_PAL["vermillion"], width=2.4), marker=dict(size=6),
+
+                  hovertemplate="%{x}: %{y:.1f} µg/m³<extra></extra>")]
+
+)
+
+
+
+hd_fig2 = go.Figure(data=hd_traces2, layout=dict(
+
+    template="plotly_white", font=dict(family="Segoe UI, sans-serif", size=12, color=HD_INK),
+
+    margin=dict(l=70, r=20, t=118, b=134), hovermode="closest", dragmode=False,
+
+    hoverlabel=dict(bgcolor="white", bordercolor=HD_AXIS, font=dict(color=HD_INK, size=12), align="left"),
+
+    xaxis=dict(domain=[0, 0.6], range=[-30, 30], fixedrange=True, gridcolor=HD_GRID, zeroline=False),
+
+    yaxis=dict(range=[-10, 60], ticksuffix=" pp", fixedrange=True, gridcolor=HD_GRID, zeroline=False),
+
+    xaxis2=dict(domain=[0.71, 1], anchor="y2", range=[1989, 2021], fixedrange=True, gridcolor=HD_GRID, zeroline=False),
+
+    yaxis2=dict(domain=[0.5, 0.78], anchor="x2", range=[0, 102], ticksuffix="%", fixedrange=True, gridcolor=HD_GRID, zeroline=False),
+
+    xaxis3=dict(domain=[0.71, 1], anchor="y3", range=[1989, 2021], fixedrange=True, gridcolor=HD_GRID, zeroline=False),
+
+    yaxis3=dict(domain=[0.04, 0.32], anchor="x3", range=[0, 100], fixedrange=True, gridcolor=HD_GRID, zeroline=False),
+
+    legend=dict(orientation="h", x=0, xanchor="left", y=-0.13, yanchor="top", font=dict(size=11)),
+
+    shapes=[
+
+        dict(type="rect", xref="x", yref="y", x0=-1000, x1=0, y0=0, y1=1000, fillcolor=HD_WASH, line=dict(width=0), layer="below"),
+
+        dict(type="line", xref="x", yref="y domain", x0=0, x1=0, y0=0, y1=1, line=dict(color=HD_AXIS, width=1.3)),
+
+        dict(type="line", xref="x domain", yref="y", x0=0, x1=1, y0=0, y1=0, line=dict(color=HD_AXIS, width=1.3)),
+
+        *[dict(type="line", xref=xr, yref=yr, x0=2000, x1=2000, y0=0, y1=1, line=dict(color=HD_AXIS, width=1.2, dash="dot"))
+
+          for xr, yr in [("x2", "y2 domain"), ("x2", "y2 domain"), ("x3", "y3 domain"), ("x3", "y3 domain")]],
+
+    ],
+
+    annotations=[
+
+        dict(xref="x domain", yref="paper", x=0.01, y=1.0, xanchor="left", yanchor="top", align="left", showarrow=False, font=dict(size=12, color=HD_INK)),
+
+        dict(xref="x domain", yref="paper", x=0.99, y=1.0, xanchor="right", yanchor="top", align="right", showarrow=False, font=dict(size=11, color=HD_INK2)),
+
+        dict(xref="x domain", yref="paper", x=0.01, y=0.0, xanchor="left", yanchor="bottom", align="left", showarrow=False, font=dict(size=10.5, color=HD_INK2)),
+
+        dict(xref="x domain", yref="paper", x=0.99, y=0.0, xanchor="right", yanchor="bottom", align="right", showarrow=False, font=dict(size=10.5, color=HD_INK2)),
+
+        dict(xref="x", yref="y", showarrow=True, arrowhead=0, arrowwidth=1, arrowcolor=HD_INK2, ax=34, ay=-30,
+
+             font=dict(size=12, color=HD_INK), bgcolor="rgba(255,255,255,0.85)"),
+
+        dict(xref="x2 domain", yref="paper", x=0, y=1.0, xanchor="left", yanchor="top", align="left", showarrow=False, font=dict(size=13, color=HD_INK)),
+
+        dict(xref="x2 domain", yref="paper", x=0, y=0.94, xanchor="left", yanchor="top", align="left", showarrow=False, font=dict(size=11.5, color=HD_INK)),
+
+        dict(xref="x2 domain", yref="paper", x=0, y=0.785, xanchor="left", yanchor="bottom", showarrow=False, font=dict(size=11, color=HD_INK2), text="<b>Basic drinking-water access (%)</b>"),
+
+        dict(xref="x3 domain", yref="paper", x=0, y=0.325, xanchor="left", yanchor="bottom", showarrow=False, font=dict(size=11, color=HD_INK2), text="<b>PM2.5 exposure (µg/m³)</b>"),
+
+        dict(xref="paper", yref="paper", x=0, y=-0.255, xanchor="left", yanchor="top", align="left", showarrow=False, font=dict(size=11, color=HD_INK2),
+
+             text="Bubble area = 2017 population. Shaded top-left corner = both indicators improved."),
+
+    ],
+
+))
+
+
+
+hd_js2 = (HD_CTRL_JS + r"""
+
+const gd = document.getElementById('{plot_id}'), D = __DATA__, R = D.regions.length;
+
+const T_RING = R + 1, T_W = R + 2, T_PM = R + 3;
+
+const I = { code:0, name:1, region:2, income:3, w0:4, w1:5, dw:6, p0:7, p1:8, dp:9, pp:10, pop:11 };
+
+const S = { start: 2000, xmode: 'abs', filter: 'all', region: null, size: 'pop', country: D.default_country };
+
+const sgn = (v, d) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(d);
+
+
+
+function render() {
+
+  const all = D.records[String(S.start)];
+
+  const rows = all.filter(r => S.filter === 'all' || r[I.w0] < 95);
+
+  if (!all.some(r => r[I.code] === S.country)) S.country = all[0][0];
+
+  const sel = all.find(r => r[I.code] === S.country), selShown = rows.includes(sel);
+
+  const inReg = r => !S.region || r[I.region] === S.region, pool = rows.filter(inReg);
+
+  const xv = r => S.xmode === 'abs' ? r[I.dp] : r[I.pp], yv = r => r[I.dw];
+
+  const sz = r => S.size === 'pop' ? Math.max(r[I.pop] || 0, 1) : 11;
+
+  const diam = r => S.size === 'pop' ? Math.max(Math.sqrt((Math.max(r[I.pop] || 0, 1) / 2) / D.sizeref), 4) : 11;
+
+
+
+  const top6 = new Set(pool.slice().sort((a, b) => yv(b) - yv(a)).slice(0, 6).map(r => r[I.code]));
+
+  const sets = [rows.filter(r => !inReg(r))].concat(D.regions.map(g => rows.filter(r => inReg(r) && r[I.region] === g)));
+
+  Plotly.restyle(gd, {
+
+    x: sets.map(s => s.map(xv)), y: sets.map(s => s.map(yv)), 'marker.size': sets.map(s => s.map(sz)),
+
+    'marker.sizemode': sets.map(() => S.size === 'pop' ? 'area' : 'diameter'),
+
+    'marker.sizeref': sets.map(() => S.size === 'pop' ? D.sizeref : 1),
+
+    customdata: sets.map(s => s.map(r => r.slice(0, 11))),
+
+    text: sets.map(s => s.map(r => top6.has(r[I.code]) ? r[I.name] : '')),
+
+  }, sets.map((_, k) => k));
+
+  Plotly.restyle(gd, { x: [selShown ? [xv(sel)] : []], y: [selShown ? [yv(sel)] : []], 'marker.size': [[selShown ? diam(sel) + 9 : 0]] }, [T_RING]);
+
+
+
+  const ser = D.series[sel[I.code]];
+
+  Plotly.restyle(gd, { x: [D.w_years], y: [ser.w] }, [T_W]);
+
+  Plotly.restyle(gd, { x: [D.pm_years], y: [ser.pm] }, [T_PM]);
+
+
+
+  const xs = pool.map(xv).concat([0]), ys = pool.map(yv).concat([0]);
+
+  const padX = (Math.max(...xs) - Math.min(...xs)) * 0.08 || 1, padY = (Math.max(...ys) - Math.min(...ys)) * 0.08 || 1;
+
+  const cnt = f => pool.filter(f).length, wUp = r => r[I.dw] > 0, aCln = r => r[I.dp] < 0;
+
+  const wv = ser.w.filter(v => v != null), pv = ser.pm.filter(v => v != null);
+
+  const upd = {
+
+    'xaxis.range': [Math.min(...xs) - padX, Math.max(...xs) + padX], 'yaxis.range': [Math.min(...ys) - padY, Math.max(...ys) + padY],
+
+    'xaxis.title.text': `PM2.5 change, ${S.start} → ${D.end} (${S.xmode === 'abs' ? 'µg/m³' : '%'})  ← cleaner | more polluted →`,
+
+    'xaxis.ticksuffix': S.xmode === 'abs' ? '' : '%',
+
+    'yaxis.title.text': `Basic drinking-water change, ${S.start} → ${D.end} (pp)`,
+
+    'annotations[0].text': `<b>BOTH IMPROVED:</b> <b>${cnt(r=>wUp(r)&&aCln(r))}</b> of ${pool.length}`,
+
+    'annotations[1].text': `Water up, PM2.5 up: <b>${cnt(r=>wUp(r)&&!aCln(r))}</b>`,
+
+    'annotations[2].text': `Water ≤0, PM2.5 down: <b>${cnt(r=>!wUp(r)&&aCln(r))}</b>`,
+
+    'annotations[3].text': `Neither improved: <b>${cnt(r=>!wUp(r)&&!aCln(r))}</b>`,
+
+    'annotations[4].visible': selShown, 'annotations[4].x': xv(sel), 'annotations[4].y': yv(sel), 'annotations[4].text': `<b>${sel[I.name]}</b>`,
+
+    'annotations[5].text': `<b>${sel[I.name]}</b> (${S.start}–${D.end})`,
+
+    'annotations[6].text': `Water: ${sel[I.w0].toFixed(0)}% → ${sel[I.w1].toFixed(0)}% (${sgn(sel[I.dw],1)} pp)<br>PM2.5: ${sel[I.p0].toFixed(1)} → ${sel[I.p1].toFixed(1)} (${sgn(sel[I.dp],1)})`,
+
+    'yaxis2.range': [Math.max(0, Math.floor((Math.min(...wv, 100) - 5) / 10) * 10), 102],
+
+    'yaxis3.range': [0, Math.max(...pv, 10) * 1.15],
+
+  };
+
+  [3, 5].forEach(k => { upd[`shapes[${k}].x0`] = S.start; upd[`shapes[${k}].x1`] = S.start; });
+
+  [4, 6].forEach(k => { upd[`shapes[${k}].x0`] = D.end; upd[`shapes[${k}].x1`] = D.end; });
+
+  Plotly.relayout(gd, upd);
+
+  finder.setOpts(all.map(r => r[I.name]));
+
+}
+
+
+
+const ui = makeControls(gd);
+
+ui.buttons('Start year', D.starts.map(y => [y, String(y)]), S.start, v => { S.start = v; render(); });
+
+ui.buttons('PM2.5 unit', [['abs', 'µg/m³'], ['pct', '%']], S.xmode, v => { S.xmode = v; render(); });
+
+ui.buttons('Filter', [['all', 'All'], ['gap', '<95% water in start']], S.filter, v => { S.filter = v; render(); });
+
+ui.buttons('Size', [['pop', 'Population'], ['equal', 'Equal']], S.size, v => { S.size = v; render(); });
+
+ui.select('Region', ['All regions', ...D.regions], 'All regions', v => { S.region = v === 'All regions' ? null : v; render(); });
+
+const finder = ui.search('Find country', 'Type name…', nm => {
+
+  const q = nm.toLowerCase(), hit = D.records[String(S.start)].find(r => r[I.name].toLowerCase().startsWith(q));
+
+  if (!hit) return false; S.country = hit[I.code]; finder.inp.value = hit[I.name]; render(); return true;
+
+});
+
+gd.on('plotly_click', ev => {
+
+  const p = ev.points?.[0];
+
+  if (p && p.curveNumber >= 1 && p.curveNumber <= R && p.customdata) { S.country = p.customdata[0]; finder.inp.value = p.customdata[1]; render(); }
+
+});
+
+render();
+
+""").replace("__DATA__", json.dumps(hd_viz2_data, separators=(",", ":"), allow_nan=False))
+
+
+
+hd_fig2.show(post_script=hd_js2, config=dict(displaylogo=False, responsive=True, modeBarButtonsToRemove=HD_MODEBAR_OFF))
+
+```
+
+
+
+### Column {width=30%}
+
+
+
+::: {.card title="How to read this chart and what each indicator means"}
+
+**Question:** Which countries achieved the greatest improvements in basic drinking-water access relative to changes in PM2.5 air pollution exposure over the past 20 years (`2000 → 2017`)?
+
+
+
+- **Top-left (shaded):** Both water access and air quality improved. **Top-right:** Water access improved while PM2.5 pollution worsened.
+
+- **Bubble size:** 2017 population (toggle **Size: Equal** to see smaller countries clearly). Click any bubble to inspect its yearly history on the right.
+
+
+
+| Code | Indicator | What it measures |
+
+|---|---|---|
+
+| `SH.H2O.BASW.ZS` | Basic drinking water (%) | Share of population using an improved water source within a 30-minute round trip (reported `2000–2020`). |
+
+| `EN.ATM.PM25.MC.M3` | PM2.5 exposure (µg/m³) | Mean annual concentration of fine particles (<2.5 µm) breathed by the population (reported `1990–2017`). |
+
+:::
+
 
 # Question 3
 
