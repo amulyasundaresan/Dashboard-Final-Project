@@ -1,4 +1,3 @@
-
 ---
 title: "Economic Momentum, Environmental Cost, and Human Welfare"
 format:
@@ -49,8 +48,23 @@ import plotly.io as pio
 
 # Plotly attaches its own copy of MathJax (a 2 MB library for drawing LaTeX math) to every chart,
 # and embed-resources inlines each copy into the HTML. No chart here uses LaTeX, so leave it out.
-_plotly_to_html = pio.to_html
-pio.to_html = lambda *args, **kwargs: _plotly_to_html(*args, **{**kwargs, "include_mathjax": False})
+# Quarto reuses the Python kernel between renders: imported modules (and this patch) survive, but the
+# notebook's variables are cleared. So the wrapper keeps Plotly's original function in its own closure
+# instead of a notebook variable, and always wraps the original, never an earlier wrapper.
+def _without_mathjax(to_html):
+    def wrapped(*args, **kwargs):
+        return to_html(*args, **{**kwargs, "include_mathjax": False})
+    wrapped._original = to_html
+    return wrapped
+
+
+# Plotly's own to_html lives in plotly.io._html and is never patched, so wrap that copy. This works
+# even if a kernel still holds an older, broken patch of pio.to_html from a previous render.
+try:
+    from plotly.io._html import to_html as _plotly_original_to_html
+except ImportError:  # fallback for a Plotly version that moves it
+    _plotly_original_to_html = getattr(pio.to_html, "_original", pio.to_html)
+pio.to_html = _without_mathjax(_plotly_original_to_html)
 
 # Shared colour scheme for the whole dashboard (colourblind-safe, checked with a palette validator):
 # Okabe-Ito for categories, ColorBrewer RdBu (7-class steps, neutral grey midpoint) for diverging scales.
@@ -73,7 +87,183 @@ print(urban_development_dataset.head)
 
 # About
 
-## Column {width=60%}
+```{python}
+#| label: about-data
+#| include: false
+
+# Static "key insights" charts for the About page. They load their own copy of the data
+# (this page renders before the Question tabs) and every number in the text below is computed here.
+import logging
+import numpy as np
+import matplotlib
+import matplotlib.pyplot as plt
+from IPython.display import Markdown, display
+from matplotlib_inline.backend_inline import set_matplotlib_formats
+
+set_matplotlib_formats("svg")  # vector output stays sharp at any card width
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
+plt.rcParams.update({
+    "font.family": ["Segoe UI", "Helvetica", "Arial", "DejaVu Sans"], "font.size": 10,
+    "axes.spines.top": False, "axes.spines.right": False, "axes.spines.left": False,
+    "axes.edgecolor": STYLE["axis"], "axes.labelcolor": STYLE["ink_2"], "axes.titlesize": 11,
+    "axes.titleweight": "bold", "axes.titlecolor": STYLE["ink"], "axes.titlelocation": "left",
+    "xtick.color": STYLE["ink_2"], "ytick.color": STYLE["ink_2"], "xtick.major.size": 0,
+    "ytick.major.size": 0, "axes.grid": True, "grid.color": STYLE["grid"], "grid.linewidth": 0.8,
+    "axes.axisbelow": True, "legend.frameon": False, "figure.dpi": 100,
+})
+
+AB_BASE = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/master"
+
+
+def ab_load(path):
+    df = pd.read_csv(f"{AB_BASE}/{path}")
+    df.columns = [c.replace("average_value_", "", 1) for c in df.columns]
+    df = df.dropna(subset=["Year"]).copy()
+    df["Year"] = df["Year"].astype(int)
+    return df.drop_duplicates(["Country Code", "Year"])
+
+
+AB_COLS = {
+    "GDP per capita (constant 2010 US$)": "gdp_pc",
+    "CO2 emissions (kg per 2010 US$ of GDP)": "intensity",
+    "CO2 emissions (kt)": "co2_kt",
+    "People using at least basic drinking water services (% of population)": "water",
+    "PM2.5 air pollution, mean annual exposure (micrograms per cubic meter)": "pm",
+    "Access to electricity (% of population)": "access",
+    "Time required to get electricity (days)": "days",
+    "Value lost due to electrical outages (% of sales for affected firms)": "outage",
+}
+ab_sources = [
+    ab_load("economy-and-growth/economy-and-growth.csv"),
+    ab_load("climate-change/climate-change.csv"),
+    ab_load("urban-development/urban-development.csv"),
+    ab_load("environment/environment.csv"),
+    ab_load("engergy-and-mining/energy-and-mining.csv"),  # the repo's folder name is misspelled
+]
+ab_panel = None
+for df in ab_sources:
+    keep = ["Country Code", "Year"] + [c for c in AB_COLS if c in df.columns]
+    part = df[keep].rename(columns=AB_COLS)
+    part = part.loc[:, ~part.columns.duplicated()]
+    if ab_panel is None:
+        ab_panel = part
+    else:
+        new = [c for c in part.columns if c not in ab_panel.columns or c in ("Country Code", "Year")]
+        ab_panel = ab_panel.merge(part[new], on=["Country Code", "Year"], how="outer")
+ab_meta = pd.read_csv(f"{AB_BASE}/climate-change/Metadata_Country_API_19_DS2_en_csv_v2_3053932.csv")
+ab_names = pd.concat([d[["Country Code", "Country Name"]] for d in ab_sources]).drop_duplicates("Country Code")
+ab_panel = (ab_panel.merge(ab_meta[["Country Code", "Region", "IncomeGroup"]], on="Country Code")
+            .merge(ab_names, on="Country Code", how="left"))
+ab_panel = ab_panel[ab_panel["Region"].notna()].copy()  # drops aggregates such as "Arab World"
+ab_info = ab_panel.drop_duplicates("Country Code").set_index("Country Code")
+ab_wide = {m: ab_panel.pivot_table(index="Country Code", columns="Year", values=m, aggfunc="mean")
+           for m in AB_COLS.values()}
+
+AB_INCOME = ["High income", "Upper middle income", "Lower middle income", "Low income"]
+AB_INCOME_COLORS = dict(zip(AB_INCOME, [PALETTE["blue"], PALETTE["sky_blue"], PALETTE["orange"], PALETTE["vermillion"]]))
+
+
+def ab_cagr(a, b, years):
+    return ((b / a) ** (1 / years) - 1) * 100
+
+
+def ab_show(fig):
+    fig.tight_layout()
+    display(fig)
+    plt.close(fig)
+
+
+# ---- Insight 1: decoupling outcomes for each start year (same rules as the Question 1 scatter) ----
+AB_END = 2018
+AB_OUTCOMES = [("absolute", "Absolute decoupling", PALETTE["blue"]),
+               ("relative", "Relative decoupling only", PALETTE["sky_blue"]),
+               ("intensive", "Richer, more carbon-intensive", PALETTE["vermillion"]),
+               ("poorer", "GDP per capita fell", "#c4c4c4")]
+
+
+def ab_decoupling(start):
+    cols = {m: ab_wide[m][[start, AB_END]] for m in ("gdp_pc", "intensity", "co2_kt")}
+    ok = pd.concat(cols, axis=1).dropna()
+    ok = ok[(ok[("intensity", start)] > 0) & (ok[("intensity", AB_END)] > 0)
+            & (ok[("co2_kt", start)] > 0) & (ok[("co2_kt", AB_END)] > 0)]
+    t = pd.DataFrame({m: ab_cagr(ok[(m, start)], ok[(m, AB_END)], AB_END - start)
+                      for m in ("gdp_pc", "intensity", "co2_kt")})
+    t["region"] = ab_info.loc[t.index, "Region"]
+    rel = (t["gdp_pc"] > 0) & (t["intensity"] < 0)
+    t["outcome"] = np.select([rel & (t["co2_kt"] < 0), rel, t["gdp_pc"] > 0],
+                             ["absolute", "relative", "intensive"], "poorer")
+    return t
+
+
+ab_dec = {s: ab_decoupling(s) for s in (1960, 1970, 1990)}
+_d90 = ab_dec[1990]
+ab_i1 = dict(n=len(_d90), rel=int(_d90["outcome"].isin(["absolute", "relative"]).sum()),
+             abs=int((_d90["outcome"] == "absolute").sum()),
+             abs_eca=int(((_d90["outcome"] == "absolute") & (_d90["region"] == "Europe & Central Asia")).sum()),
+             n60=len(ab_dec[1960]), abs60=int((ab_dec[1960]["outcome"] == "absolute").sum()),
+             rel60=int(ab_dec[1960]["outcome"].isin(["absolute", "relative"]).sum()))
+if "CHN" in _d90.index:
+    ab_i1["chn_int"], ab_i1["chn_co2"] = _d90.at["CHN", "intensity"], _d90.at["CHN", "co2_kt"]
+
+# ---- Insight 2: who emits, high-income vs developing, 1990-2018 ----
+_kt = ab_wide["co2_kt"].loc[:, 1990:AB_END]
+_kt = _kt[_kt.notna().all(axis=1)]  # only countries that report every year, so the lines are comparable
+_hi = ab_info.loc[_kt.index, "IncomeGroup"] == "High income"
+_dv = ab_info.loc[_kt.index, "IncomeGroup"].notna() & ~_hi
+ab_co2 = pd.DataFrame({"High income": _kt[_hi].sum() / 1000, "Developing": _kt[_dv].sum() / 1000})
+_share = ab_co2["Developing"] / ab_co2.sum(axis=1) * 100
+ab_i2 = dict(n=len(_kt), hi0=ab_co2.at[1990, "High income"], hi1=ab_co2.at[AB_END, "High income"],
+             dv0=ab_co2.at[1990, "Developing"], dv1=ab_co2.at[AB_END, "Developing"],
+             sh0=_share[1990], sh1=_share[AB_END],
+             cross=int(_share[_share > 50].index.min()) if (_share > 50).any() else None)
+
+# ---- Insight 3: water access vs PM2.5 exposure, 2000-2017, by region ----
+Q2_S, Q2_E = 2000, 2017
+_q2 = pd.DataFrame({"w0": ab_wide["water"].get(Q2_S), "w1": ab_wide["water"].get(Q2_E),
+                    "p0": ab_wide["pm"].get(Q2_S), "p1": ab_wide["pm"].get(Q2_E)}).dropna()
+_q2 = _q2[_q2["p0"] > 0]
+_q2["dw"], _q2["dp"] = _q2["w1"] - _q2["w0"], _q2["p1"] - _q2["p0"]
+_q2["region"] = ab_info.loc[_q2.index, "Region"]
+ab_q2_reg = _q2.groupby("region").agg(dw=("dw", "median"), dp=("dp", "median"), n=("dw", "size"))
+ab_q2_reg = ab_q2_reg.sort_values("dw")
+ab_i3 = dict(n=len(_q2), both=int(((_q2["dw"] > 0) & (_q2["dp"] < 0)).sum()),
+             trade=int(((_q2["dw"] > 0) & (_q2["dp"] >= 0)).sum()),
+             top_w=ab_q2_reg["dw"].idxmax(), top_w_v=ab_q2_reg["dw"].max(),
+             worst_p=ab_q2_reg["dp"].idxmax(), worst_p_v=ab_q2_reg["dp"].max(),
+             best_p=ab_q2_reg["dp"].idxmin(), best_p_v=ab_q2_reg["dp"].min())
+
+# ---- Insight 4: connection wait and outage losses ----
+_days = ab_wide["days"].reindex(columns=range(2009, 2020))
+_days = _days[_days.notna().all(axis=1) & (_days > 0).all(axis=1)]  # same countries every year
+ab_days = _days.median()
+_out = []
+for yr in (2009, 2010, 2013, 2019):
+    t = pd.DataFrame({"a": ab_wide["access"].get(yr), "d": ab_wide["days"].get(yr),
+                      "o": ab_wide["outage"].get(yr)}).dropna()
+    t = t[t["d"] > 0]
+    lo, hi = t.loc[t["a"].clip(upper=100) < 90, "o"], t.loc[t["a"].clip(upper=100) >= 90, "o"]
+    _out.append(dict(year=yr, lo=lo.median(), hi=hi.median(), n_lo=len(lo), n_hi=len(hi)))
+ab_out = pd.DataFrame(_out).set_index("year")
+ab_i4 = dict(n=len(_days), d0=ab_days[2009], d1=ab_days[2019],
+             lo09=ab_out.at[2009, "lo"], hi09=ab_out.at[2009, "hi"],
+             nlo09=int(ab_out.at[2009, "n_lo"]), nhi09=int(ab_out.at[2009, "n_hi"]))
+
+# ---- Insight 5: GDP per capita vs electricity access ----
+_both = (ab_wide["access"].notna() & ab_wide["gdp_pc"].reindex_like(ab_wide["access"]).notna()).sum()
+AB_Q4_YEAR = int(_both[(_both.index <= 2018) & (_both >= 100)].index.max())
+_q4 = pd.DataFrame({"gdp": ab_wide["gdp_pc"][AB_Q4_YEAR], "acc": ab_wide["access"][AB_Q4_YEAR]}).dropna()
+_q4 = _q4[_q4["gdp"] > 0]
+_q4["acc"] = _q4["acc"].clip(upper=100)
+_q4["inc"] = ab_info.loc[_q4.index, "IncomeGroup"]
+ab_q4_med = _q4.groupby("inc")["acc"].median().reindex(AB_INCOME)
+ab_i5 = dict(n=len(_q4), rho=_q4["gdp"].rank().corr(_q4["acc"].rank()),
+             full=int((_q4["acc"] >= 99).sum()), under50=int((_q4["acc"] < 50).sum()),
+             under50_low=int(((_q4["acc"] < 50) & (_q4["inc"] == "Low income")).sum()))
+```
+
+## Row {height=420px}
+
+### Column {width=60%}
 
 ::: {.card title="Project Overview"}
 The World Bank has been tracking global human development in 250+ countries with 20 indicators, ranging from climate change and infrastructure to economy and energy. The dataset we are using has pre-cleaned data with a topic folder for each indicator. This dashboard focuses on the relationships between economic growth, environmental damage, and human welfare.
@@ -83,7 +273,7 @@ The World Bank has been tracking global human development in 250+ countries with
 - **Last updated:** YYYY-MM-DD
 :::
 
-## Column {width=40%}
+### Column {width=40%}
 
 ::: {.card title="Data Source"}
 **World Bank: World Development Indicators (WDI).** We use the community-maintained [World Bank Data by Indicators](https://github.com/light-and-salt/World-Bank-Data-by-Indicators) repository. It is a public copy of the WDI, downloaded from the World Bank (last updated 15 September 2021) and lightly pre-cleaned.
@@ -96,10 +286,235 @@ The World Bank has been tracking global human development in 250+ countries with
 
 ::: {.card title="Questions Explored"}
 1. Question 1: Has global economics successfully decoupled economic growth from environmental degradation/destruction?
-2. Question 2: *replace with your question*
-3. Question 3: How has the quality of electricity services has changed as access has expanded?
-4. Question 4: *replace with your question*
+2. Question 2: How have electricity access and total CO₂ emissions changed together, and which countries improved drinking-water access relative to changes in PM2.5 air pollution?
+3. Question 3: How has the quality of electricity services changed as access has expanded?
+4. Question 4: Do wealthier countries have better access to electricity, and which countries improved both?
 :::
+
+## Row {height=440px}
+
+### Column {width=62%}
+
+```{python}
+#| title: "Key insight 1: most countries decoupled relatively, few absolutely"
+
+fig, ax = plt.subplots(figsize=(8, 3.4))
+starts = [1990, 1970, 1960]
+for i, s in enumerate(starts):
+    counts = ab_dec[s]["outcome"].value_counts()
+    left = 0
+    for key, label, color in AB_OUTCOMES:
+        share = counts.get(key, 0) / len(ab_dec[s]) * 100
+        ax.barh(i, share, left=left, color=color, height=0.62, edgecolor="white", linewidth=2,
+                label=label if i == 0 else None)
+        if share >= 6:
+            ax.text(left + share / 2, i, f"{counts.get(key, 0)}", ha="center", va="center", fontsize=9.5,
+                    color="white" if key in ("absolute", "intensive") else STYLE["ink"], fontweight="bold")
+        left += share
+ax.set_yticks(range(len(starts)), [f"{s}–{AB_END}\n({len(ab_dec[s])} countries)" for s in starts])
+ax.set_xlim(0, 100)
+ax.set_xlabel("Share of countries with data for the period (%); numbers are country counts")
+ax.grid(axis="y", visible=False)
+ax.invert_yaxis()
+ax.legend(ncol=2, loc="lower left", bbox_to_anchor=(0, 1.0), fontsize=9, handlelength=1, columnspacing=1.5)
+ab_show(fig)
+```
+
+### Column {width=38%}
+
+```{python}
+#| title: "What it shows"
+
+i = ab_i1
+china = (f" China shows the gap most clearly: carbon intensity changed by **{i['chn_int']:+.1f}%** a year while total "
+         f"CO₂ rose **{i['chn_co2']:+.1f}%** a year." if "chn_int" in i else "")
+display(Markdown(f"""
+Between 1990 and {AB_END}, **{i['rel']} of {i['n']}** countries ({i['rel']/i['n']*100:.0f}%) grew GDP per capita while
+emitting less CO₂ per dollar of output (**relative decoupling**). Only **{i['abs']}** ({i['abs']/i['n']*100:.0f}%) also
+cut their total CO₂ (**absolute decoupling**), and **{i['abs_eca']}** of those are in Europe & Central Asia.
+
+Over the longer 1960–{AB_END} span, {i['rel60']} of {i['n60']} countries decoupled relatively and {i['abs60']} absolutely.
+Efficiency gains are widespread; falling total emissions are not.{china}
+
+*Explore it:* **Question 1**, first chart.
+"""))
+```
+
+## Row {height=440px}
+
+### Column {width=62%}
+
+```{python}
+#| title: "Key insight 2: developing countries now emit most of the world's CO₂"
+
+fig, ax = plt.subplots(figsize=(8, 3.4))
+for col, color in [("Developing", PALETTE["vermillion"]), ("High income", PALETTE["blue"])]:
+    ax.plot(ab_co2.index, ab_co2[col], color=color, lw=2.2)
+    ax.text(AB_END + 0.6, ab_co2[col].iloc[-1], f"{col}\n{ab_co2[col].iloc[-1]:,.0f} Mt",
+            va="center", fontsize=9.5, color=STYLE["ink"])
+if ab_i2["cross"] and ab_i2["cross"] > 1990:
+    ax.axvline(ab_i2["cross"], color=STYLE["axis"], lw=1, ls=":")
+    ax.text(ab_i2["cross"] + 0.4, ax.get_ylim()[1] * 0.97, f"{ab_i2['cross']}: developing countries\npass 50% of the total",
+            va="top", fontsize=9, color=STYLE["ink_2"])
+ax.set_xlim(1990, AB_END + 6)
+ax.set_ylim(0, None)
+ax.set_ylabel("Total CO₂ emissions (Mt)")
+ax.yaxis.set_major_formatter(matplotlib.ticker.StrMethodFormatter("{x:,.0f}"))
+ax.grid(axis="x", visible=False)
+ab_show(fig)
+```
+
+### Column {width=38%}
+
+```{python}
+#| title: "What it shows"
+
+i = ab_i2
+display(Markdown(f"""
+Across the **{i['n']}** countries that report CO₂ every year from 1990 to {AB_END}, emissions from developing
+countries (all World Bank income groups below high income) rose from **{i['dv0']:,.0f}** to **{i['dv1']:,.0f} Mt**
+({(i['dv1']/i['dv0']-1)*100:+.0f}%). High-income countries went from **{i['hi0']:,.0f}** to **{i['hi1']:,.0f} Mt**
+({(i['hi1']/i['hi0']-1)*100:+.0f}%).
+
+The developing-country share of the total moved from **{i['sh0']:.0f}%** to **{i['sh1']:.0f}%**. Of the
+**{i['dv1']-i['dv0']+i['hi1']-i['hi0']:,.0f} Mt** net change, **{(i['dv1']-i['dv0'])/(i['dv1']-i['dv0']+i['hi1']-i['hi0'])*100:.0f}%**
+came from developing countries, which is why the bump chart shows China and India climbing the ranks.
+
+*Explore it:* **Question 2**, bump chart.
+"""))
+```
+
+## Row {height=440px}
+
+### Column {width=62%}
+
+```{python}
+#| title: "Key insight 3: drinking-water access vs air quality, 2000–2017"
+
+fig, (a1, a2) = plt.subplots(1, 2, figsize=(8, 3.4), sharey=True)
+y = np.arange(len(ab_q2_reg))
+a1.barh(y, ab_q2_reg["dw"], color=PALETTE["bluish_green"], height=0.6)
+a2.barh(y, ab_q2_reg["dp"], color=[PALETTE["vermillion"] if v > 0 else PALETTE["blue"] for v in ab_q2_reg["dp"]],
+        height=0.6)
+a1.set_yticks(y, [f"{r} ({n})" for r, n in zip(ab_q2_reg.index, ab_q2_reg["n"])], fontsize=9)
+a1.set_title("Basic drinking water\nmedian change, percentage points", fontsize=10)
+a2.set_title("PM2.5 exposure\nmedian change, µg/m³", fontsize=10)
+for a in (a1, a2):
+    a.axvline(0, color=STYLE["ink_2"], lw=0.8)
+    a.grid(axis="y", visible=False)
+for a, col, fmt in [(a1, "dw", "{:+.1f}"), (a2, "dp", "{:+.1f}")]:
+    for yi, v in zip(y, ab_q2_reg[col]):
+        a.text(v, yi, " " + fmt.format(v) + " ", va="center", ha="left" if v >= 0 else "right", fontsize=8.5,
+               color=STYLE["ink"])
+    lo, hi = min(0, ab_q2_reg[col].min()), max(0, ab_q2_reg[col].max())
+    pad = (hi - lo) * 0.25 or 1
+    a.set_xlim(lo - (pad if lo < 0 else 0), hi + pad)
+ab_show(fig)
+```
+
+### Column {width=38%}
+
+```{python}
+#| title: "What it shows"
+
+i = ab_i3
+display(Markdown(f"""
+Of **{i['n']}** countries with both measures in {Q2_S} and {Q2_E}, **{i['both']}** ({i['both']/i['n']*100:.0f}%) improved
+drinking-water access *and* lowered PM2.5 exposure, while **{i['trade']}** ({i['trade']/i['n']*100:.0f}%) gained water
+access but breathed dirtier air.
+
+In the chart, each bar is the median country in a region (country count in brackets); red PM2.5 bars mean
+dirtier air, blue mean cleaner. Water gains were largest in **{i['top_w']}** (median **{i['top_w_v']:+.1f} pp**). Air quality is where regions split:
+PM2.5 fell most in **{i['best_p']}** ({i['best_p_v']:+.1f} µg/m³) and rose most in **{i['worst_p']}**
+({i['worst_p_v']:+.1f} µg/m³). Basic services can expand without cleaner air following automatically.
+
+*Explore it:* **Question 2**, water vs PM2.5 chart.
+"""))
+```
+
+## Row {height=440px}
+
+### Column {width=62%}
+
+```{python}
+#| title: "Key insight 4: connections got faster, but low-access countries lose more to outages"
+
+fig, (a1, a2) = plt.subplots(1, 2, figsize=(8, 3.4), gridspec_kw={"width_ratios": [1.15, 1]})
+a1.plot(ab_days.index, ab_days.values, color=PALETTE["blue"], lw=2.2, marker="o", ms=4)
+a1.set_title(f"Median days to get electricity\n({ab_i4['n']} countries, every year)")
+a1.set_ylim(0, None)
+a1.set_xticks([2009, 2014, 2019])
+a1.grid(axis="x", visible=False)
+x = np.arange(len(ab_out))
+a2.bar(x - 0.2, ab_out["lo"], 0.38, color=PALETTE["vermillion"], label="Access < 90%")
+a2.bar(x + 0.2, ab_out["hi"], 0.38, color=PALETTE["blue"], label="Access ≥ 90%")
+for xi, (_, r) in zip(x, ab_out.iterrows()):
+    a2.text(xi - 0.2, r["lo"], f"n={r['n_lo']:.0f}", ha="center", va="bottom", fontsize=7.5, color=STYLE["ink_2"])
+    a2.text(xi + 0.2, r["hi"], f"n={r['n_hi']:.0f}", ha="center", va="bottom", fontsize=7.5, color=STYLE["ink_2"])
+a2.set_xticks(x, ab_out.index.astype(str))
+a2.set_title("Median outage loss\n(% of sales, affected firms)")
+a2.grid(axis="x", visible=False)
+a2.set_ylim(0, np.nanmax(ab_out[["lo", "hi"]].values) * 1.3)
+a2.legend(fontsize=8.5, loc="upper left", ncol=2, handlelength=1)
+ab_show(fig)
+```
+
+### Column {width=38%}
+
+```{python}
+#| title: "What it shows"
+
+i = ab_i4
+display(Markdown(f"""
+For the **{i['n']}** countries reported in every Doing Business survey, the median wait for a new business
+connection fell from **{i['d0']:.0f}** days in 2009 to **{i['d1']:.0f}** in 2019.
+
+Reliability tracks access. In 2009, firms in countries where under 90% of people had electricity lost a median
+**{i['lo09']:.1f}%** of sales to outages (n={i['nlo09']}), against **{i['hi09']:.1f}%** where access was 90% or more
+(n={i['nhi09']}). Small *n* labels mark years where the survey sample is too thin to rely on.
+
+*Explore it:* **Question 3**, both charts.
+"""))
+```
+
+## Row {height=440px}
+
+### Column {width=62%}
+
+```{python}
+#| title: "Key insight 5: richer countries have near-universal electricity access"
+
+fig, ax = plt.subplots(figsize=(8, 3.4))
+for inc in AB_INCOME:
+    d = _q4[_q4["inc"] == inc]
+    ax.scatter(d["gdp"], d["acc"], s=26, color=AB_INCOME_COLORS[inc], edgecolor="white", linewidth=0.6,
+               label=f"{inc} (median {ab_q4_med[inc]:.0f}%)", alpha=0.9)
+ax.set_xscale("log")
+ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"${v:,.0f}"))
+ax.set_xlabel(f"GDP per capita, {AB_Q4_YEAR} (constant 2010 US$, log scale)")
+ax.set_ylabel("Access to electricity (% of population)")
+ax.set_ylim(0, 105)
+ax.legend(fontsize=8.5, loc="lower right", handletextpad=0.3)
+ab_show(fig)
+```
+
+### Column {width=38%}
+
+```{python}
+#| title: "What it shows"
+
+i = ab_i5
+display(Markdown(f"""
+In {AB_Q4_YEAR}, **{i['full']} of {i['n']}** countries had at least 99% electricity access, and almost all of them sit
+on the right of the chart. Access rises steeply with income up to roughly middle-income levels, then flattens at
+100% (rank correlation **{i['rho']:+.2f}**).
+
+Of the **{i['under50']}** countries still below 50% access, **{i['under50_low']}** are in the World Bank's
+low-income group. This is an association, not proof that income causes access or the reverse.
+
+*Explore it:* **Question 4**, Viz 7 and Viz 8.
+"""))
+```
 
 # Question 1
 
@@ -3191,5 +3606,3 @@ Electricity access improvement is calculated by subtracting the starting percent
 Real GDP per capita growth is calculated as (Ending GDP per capita / Starting GDP per capita - 1) × 100.
 
 Only countries with available data for both selected years and positive growth in both measures are included. These improvements show an association between electricity access and economic growth, not necessarily causation.
-
-
