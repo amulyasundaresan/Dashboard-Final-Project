@@ -2959,6 +2959,8 @@ display(Markdown(f"""
 # Question 4
 
 ```{python}
+#| label: q4-data
+#| include: false
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
@@ -2996,7 +2998,7 @@ for folder in ["energy-and-mining", "infrastructure",
 else:
     raise ValueError("Electricity indicator not found")
 
-data = electricity[
+q4_data = electricity[
     ["Country Name", "Country Code", "Year", access_col]
 ].merge(
     economy[["Country Code", "Year", gdp_col]],
@@ -3006,35 +3008,62 @@ data = electricity[
     on="Country Code"
 )
 
-data = data.rename(columns={
+q4_data = q4_data.rename(columns={
     access_col: "Access",
     gdp_col: "GDP"
 })
 
-data = data.dropna(
+q4_data = q4_data.dropna(
     subset=["Region", "IncomeGroup", "Access", "GDP", "Year"]
 )
 
-data = data[data["GDP"] > 0].copy()
-data = data[data["Access"].between(0, 100)].copy()
-data["Year"] = data["Year"].astype(int)
+q4_data = q4_data[q4_data["GDP"] > 0].copy()
+q4_data = q4_data[q4_data["Access"].between(0, 100)].copy()
+q4_data["Year"] = q4_data["Year"].astype(int)
 
-data = data.drop_duplicates(["Country Code", "Year"])
-data = data[data["Year"].between(1990, 2020)]
+q4_data = q4_data.drop_duplicates(["Country Code", "Year"])
+q4_data = q4_data[q4_data["Year"].between(1990, 2020)]
+
+from IPython.display import HTML, display
+from plotly.offline import get_plotlyjs
+from html import escape as q4_escape
+
+q4_css = """
+* {box-sizing:border-box;} body {margin:0;padding:10px;font:13px Arial,sans-serif;color:#222;background:#fff;}
+.q4-controls {display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;padding:8px 4px;}
+.q4-controls label {font-weight:600;margin-left:0!important;font-size:12px;}
+.q4-controls select {font:inherit;color:#222;background:#fff;border:1px solid #b8b8b8;border-radius:3px;padding:6px;max-width:100%;}
+.summary {flex-basis:100%;margin:6px 0;color:#555;font-size:13px;}
+.q4-legend {display:flex;gap:18px;flex-basis:100%;justify-content:center;align-items:center;}
+.q4-legend i {display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;}
+.q4-plots {min-width:0;} .q4-plots p {color:#555;padding:8px;}
+"""
+
+def q4_frame(markup, title):
+    # Separate document prevents the raw scripts from being relocated by Quarto/Pandoc.
+    page = ('<!doctype html><html><head><meta charset="utf-8"><style>' + q4_css
+            + '</style><script>' + get_plotlyjs() + '</script></head><body>'
+            + markup + '</body></html>')
+    return HTML('<iframe title="' + q4_escape(title, quote=True) + '" srcdoc="'
+                + q4_escape(page, quote=True)
+                + '" style="width:100%;height:100%;min-height:620px;border:0;display:block;" loading="lazy"></iframe>')
+
 ```
 
-## Viz 7: Do wealthier countries have better access to electricity?
+## Row {height=780px}
 
-Select a year, region, and income group to compare electricity access across countries. Select a specific region to view a detailed breakdown of individual countries.
+### Column {width=70%}
 
 ```{python}
+#| label: q4-viz7
+#| title: "Do wealthier countries have better access to electricity?"
 from IPython.display import HTML, display
 from plotly.offline import get_plotlyjs
 
-records = data.to_json(orient="records")
+records = q4_data.to_json(orient="records")
 
 html7 = """
-<div style="padding:15px">
+<div class="q4-controls">
 
 <label>Year: </label>
 <select id="year7"></select>
@@ -3045,7 +3074,7 @@ html7 = """
 <label style="margin-left:15px">Income Group: </label>
 <select id="income7"></select>
 
-<p id="summary7"></p>
+<p id="summary7" class="summary"></p></div><div class="q4-plots">
 <div id="box7"></div>
 <div id="bar7"></div>
 
@@ -3120,13 +3149,13 @@ const boxes = groups.map((g,i) => {
 
         annotations.push({
             x: g,
-            y: Math.max(...values) + 3,
+            y: 106,
             text: "<b>Median: " +
-                  median.toFixed(1) + "%</b>",
+                  median.toFixed(1) + "%</b>" + "<br>n=" + values.length,
             showarrow: false,
             font: {
-                size: 15,
-                color: colors[i]
+                size: 12,
+                color: "#222222"
             }
         });
     }
@@ -3162,13 +3191,13 @@ Plotly.react("box7", boxes, {
     title: {
         text: "Electricity Access by Income Group — " +
               year.value,
-        font: {size: 24}
+        font: {size: 16}
     },
 
     font: {
         family: "Arial",
-        size: 15,
-        color: "#263238"
+        size: 12,
+        color: "#222222"
     },
 
     paper_bgcolor: "#FFFFFF",
@@ -3177,9 +3206,9 @@ Plotly.react("box7", boxes, {
     yaxis: {
         title: {
             text: "Population with Electricity Access (%)",
-            font: {size: 17}
+            font: {size: 13}
         },
-        range: [0,110],
+        range: [0,114],
         ticksuffix: "%",
         dtick: 20,
         gridcolor: "#E5E7EB",
@@ -3189,26 +3218,26 @@ Plotly.react("box7", boxes, {
     xaxis: {
         title: {
             text: "World Bank Income Group",
-            font: {size: 17}
+            font: {size: 13}
         },
-        tickfont: {size: 14},
+        tickfont: {size: 11},
         categoryorder: "array",
         categoryarray: groups
     },
 
     annotations: annotations,
     showlegend: false,
-    height: 520,
+    height: 420,
     margin: {
-        l: 100,
+        l: 72,
         r: 30,
-        t: 85,
-        b: 85
+        t: 48,
+        b: 75
     }
 
 }, {
     responsive: true,
-    displaylogo: false
+    displaylogo: false, displayModeBar: false
 });
 
     const bar = document.getElementById("bar7");
@@ -3220,6 +3249,7 @@ Plotly.react("box7", boxes, {
         return;
     }
 
+    bar.innerHTML = "";
     const sorted = [...rows].sort(
         (a,b) => a.Access-b.Access
     );
@@ -3241,19 +3271,19 @@ Plotly.react("box7", boxes, {
             "GDP per capita: $%{customdata:,.0f}" +
             "<extra></extra>"
     }], {
-        title: "Electricity Access in " + region.value,
+        title: {text: "Electricity access in " + region.value, font: {size:16}},
         xaxis: {
-            title: "Electricity Access (%)",
+            title: {text: "Electricity access (%)"}, ticksuffix: "%",
             range: [0,105]
         },
         yaxis: {
             automargin: true
         },
         height: Math.max(350,sorted.length*25+100),
-        margin: {l:150,t:70,b:60}
+        font: {family:"Arial",size:12,color:"#222222"}, margin: {l:145,r:20,t:45,b:55}
     }, {
         responsive: true,
-        displaylogo: false
+        displaylogo: false, displayModeBar: false
     });
 }
 
@@ -3261,31 +3291,59 @@ Plotly.react("box7", boxes, {
     el.addEventListener("change",update)
 );
 
-update();
+let initialized = false;
+function onVisible() {
+    if (document.documentElement.clientWidth < 50) return;
+    if (!initialized) { initialized = true; update(); }
+    else document.querySelectorAll(".js-plotly-plot").forEach(g => Plotly.Plots.resize(g));
+}
+window.addEventListener("load", onVisible);
+window.addEventListener("resize", onVisible);
+let lastWidth = 0;
+new ResizeObserver(() => { const w = document.documentElement.clientWidth; if(w !== lastWidth) {lastWidth=w; onVisible();} }).observe(document.documentElement);
 
 })();
 </script>
 """
 
-display(HTML(
-    "<script>" + get_plotlyjs() + "</script>" +
-    html7.replace("__DATA__",records)
-))
+
+display(q4_frame(html7.replace("__DATA__", records), "Electricity access by income group"))
 ```
 
-**How to read this chart:** The middle line of each box represents median electricity access, while the box represents the middle 50% of countries. Individual points represent countries.
+### Column {width=30%}
 
-Electricity access is measured as the percentage of a country's population with access to electricity. GDP per capita is measured in constant 2010 US dollars. Income classifications are taken from the World Bank metadata and held fixed across years.
+::: {.card title="How to read this chart"}
+**Question:** How does electricity access differ between countries with different income levels?
 
-Selecting a region displays an additional chart comparing individual countries with available data.
+**What is measured**
 
-## Viz 8: Which countries improved electricity access while increasing GDP per capita?
+- **Electricity access:** percentage of the population with access to electricity (national estimate). Access does not imply uninterrupted service.
+- **Real GDP per capita:** GDP divided by population, measured in constant 2010 US dollars.
+- **Income group:** World Bank metadata classification, held fixed across years; not recalculated from each year's GDP per capita.
 
-Select a starting and ending year to compare countries that experienced both economic growth and improvements in electricity access. Filter by region or country and sort by either measure of improvement.
+**Reading the box plot** The line marks the median country; the box covers the middle 50%, and dots represent individual countries. A flat box means little or no variation. Labels show the median and number of countries (n).
+
+**Interactivity features**
+
+- **Year:** compare available years.
+- **Region:** updates the box plot and reveals a horizontal bar chart for every eligible country in the region. Scroll within the chart panel to see the full list.
+- **Income group:** narrow both charts to one group.
+- **Hover:** inspect country-level access and GDP per capita.
+
+**Key takeaway:** In 2019, the median low-income country had 29.6% electricity access, while the median high-income country had 100%. These are unweighted country medians, not population-weighted rates.
+
+**Source:** World Bank WDI, using the group's archived data mirror. Countries without both indicators are omitted.
+:::
+
+## Row {height=820px}
+
+### Column {width=70%}
 
 ```{python}
+#| label: q4-viz8
+#| title: "Which countries improved electricity access while increasing GDP per capita?"
 html8 = """
-<div style="padding:20px; font-family:Arial;">
+<div class="q4-controls">
 
 <label>Start Year: </label>
 <select id="start8"></select>
@@ -3296,7 +3354,7 @@ html8 = """
 <label style="margin-left:15px">Region: </label>
 <select id="region8"></select>
 
-<br><br>
+
 
 <label>Country: </label>
 <select id="country8"></select>
@@ -3307,7 +3365,8 @@ html8 = """
 <option value="gdp">GDP Per Capita Growth</option>
 </select>
 
-<p id="summary8"></p>
+<p id="summary8" class="summary"></p>
+<div id="legend8" class="q4-legend"></div></div><div class="q4-plots">
 
 <div id="dumbbell8"></div>
 </div>
@@ -3344,6 +3403,7 @@ function update() {
 
     const a = Number(start.value);
     const b = Number(end.value);
+    document.getElementById("legend8").innerHTML = `<span><i style="background:#56B4E9"></i> ${a} (start)</span><span><i style="background:#0072B2"></i> ${b} (end)</span>`;
 
     if (a >= b) {
         summary.textContent =
@@ -3493,7 +3553,7 @@ if (rows.length === 0) {
             customdata: details,
             marker: {
                 color: "#56B4E9",
-                size: 13
+                size: 10
             },
             hovertemplate: hover
         },
@@ -3510,12 +3570,12 @@ if (rows.length === 0) {
             ),
             textposition: "middle right",
             textfont: {
-                size: 13,
+                size: 11,
                 color: "#0072B2"
             },
             marker: {
                 color: "#0072B2",
-                size: 13
+                size: 10
             },
             hovertemplate: hover
         }
@@ -3525,13 +3585,13 @@ if (rows.length === 0) {
         title: {
             text: "Electricity Access Improvements: " +
                   a + "–" + b,
-            font: {size: 24}
+            font: {size: 16}
         },
 
         font: {
             family: "Arial",
-            size: 15,
-            color: "#263238"
+            size: 12,
+            color: "#222222"
         },
 
         paper_bgcolor: "#FFFFFF",
@@ -3540,7 +3600,7 @@ if (rows.length === 0) {
         xaxis: {
             title: {
                 text: "Population with Electricity Access (%)",
-                font: {size:17}
+                font: {size:13}
             },
             range: [0,115],
             tickvals: [0,20,40,60,80,100],
@@ -3555,26 +3615,16 @@ if (rows.length === 0) {
             automargin: true
         },
 
-    legend: {
-    orientation: "v",
-    x: 1.02,
-    xanchor: "left",
-    y: 1,
-    yanchor: "top",
-    font: {size:14},
-    itemclick: false,
-    itemdoubleclick: false
-},
-
-height: Math.max(
-    550,rows.length*42+240
+    showlegend: false,
+    height: Math.max(
+    360,rows.length*32+130
 ),
 
 margin: {
-    l:180,
-    r:150,
-    t:100,
-    b:90
+    l:135,
+    r:30,
+    t:50,
+    b:65
 }
 
    }, {
@@ -3588,21 +3638,45 @@ margin: {
     el.addEventListener("change",update)
 );
 
-update();
+let initialized = false;
+function onVisible() {
+    if (document.documentElement.clientWidth < 50) return;
+    if (!initialized) { initialized = true; update(); }
+    else document.querySelectorAll(".js-plotly-plot").forEach(g => Plotly.Plots.resize(g));
+}
+window.addEventListener("load", onVisible);
+window.addEventListener("resize", onVisible);
+let lastWidth = 0;
+new ResizeObserver(() => { const w = document.documentElement.clientWidth; if(w !== lastWidth) {lastWidth=w; onVisible();} }).observe(document.documentElement);
 
 })();
 </script>
 """
 
-display(HTML(
-    html8.replace("__DATA__",records)
-))
+
+display(q4_frame(html8.replace("__DATA__", records), "Electricity access improvements"))
 ```
 
-**How to read this chart:** Each horizontal line represents a country. The light blue dot represents electricity access in the starting year, while the dark blue dot represents access in the ending year. Longer lines indicate greater improvements.
+### Column {width=30%}
 
-Electricity access improvement is calculated by subtracting the starting percentage from the ending percentage and is measured in percentage points (pp).
+::: {.card title="How improvements are calculated"}
+**Question:** Which countries improved electricity access while increasing real GDP per capita?
 
-Real GDP per capita growth is calculated as (Ending GDP per capita / Starting GDP per capita - 1) × 100.
+**What is measured**
 
-Only countries with available data for both selected years and positive growth in both measures are included. These improvements show an association between electricity access and economic growth, not necessarily causation.
+- **Access improvement:** ending access minus starting access, in percentage points (pp). For example, 40% to 70% is +30 pp.
+- **Real GDP per capita growth:** 100 × (ending GDP per capita / starting GDP per capita − 1). This is cumulative growth, not annualized growth.
+
+**Reading the dumbbell plot** The light blue dot is starting access; the dark blue dot is ending access. Longer lines represent larger improvements. Labels show the change in percentage points.
+
+**Interactivity features**
+
+- **Start and end years:** compare any available pair of years.
+- **Region and country:** explore geographic groups or individual countries. The country stays selected when years change.
+- **Sort by:** rank by access improvement or GDP per capita growth.
+- **Hover:** see both endpoint values and real GDP per capita growth.
+
+**Eligibility:** only countries with both indicators in both years and positive changes in both measures are shown. The default view shows the top 15; select all qualifying countries for the full list and scroll within the panel.
+
+**Interpretation:** simultaneous improvements indicate an association, not evidence that one caused the other.
+:::
