@@ -2958,59 +2958,48 @@ display(Markdown(f"""
 ```
 # Question 4
 
-``{python}
-#| label: q4-data
-#| include: false
+## Row {height=780px}
+
+### Column {width=70%}
+
+```{python}
+#| label: q4-viz7
+#| title: "Do wealthier countries have better access to electricity?"
+#| echo: false
+
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 import plotly.express as px
 import json
 
-BASE = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/master"
+Q4_BASE = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/master"
 
-def load_data(folder):
-    df = pd.read_csv(f"{BASE}/{folder}/{folder}.csv")
-    df.columns = df.columns.str.replace(
-        "average_value_", "", regex=False
-    )
+def q4_load(url):
+    df = pd.read_csv(url)
+    df.columns = df.columns.str.replace("average_value_", "", regex=False)
     return df
 
-economy = load_data("economy-and-growth")
+q4_economy = q4_load(f"{Q4_BASE}/economy-and-growth/economy-and-growth.csv")
+# Same national electricity series and exact URL used successfully by Question 3.
+q4_electricity = q4_load(f"{Q4_BASE}/engergy-and-mining/energy-and-mining.csv")
+q4_meta = pd.read_csv(f"{Q4_BASE}/climate-change/Metadata_Country_API_19_DS2_en_csv_v2_3053932.csv")
+q4_access_col = "Access to electricity (% of population)"
+q4_gdp_col = "GDP per capita (constant 2010 US$)"
 
-meta = pd.read_csv(
-    f"{BASE}/climate-change/Metadata_Country_API_19_DS2_en_csv_v2_3053932.csv"
-)
-
-access_col = "Access to electricity (% of population)"
-gdp_col = "GDP per capita (constant 2010 US$)"
-
-for folder in ["energy-and-mining", "infrastructure",
-               "climate-change", "urban-development",
-               "environment"]:
-    try:
-        candidate = load_data(folder)
-        if access_col in candidate.columns:
-            electricity = candidate
-            break
-    except Exception:
-        continue
-else:
-    raise ValueError("Electricity indicator not found")
-
-q4_data = electricity[
-    ["Country Name", "Country Code", "Year", access_col]
+q4_data = q4_electricity[
+    ["Country Name", "Country Code", "Year", q4_access_col]
 ].merge(
-    economy[["Country Code", "Year", gdp_col]],
+    q4_economy[["Country Code", "Year", q4_gdp_col]],
     on=["Country Code", "Year"]
 ).merge(
-    meta[["Country Code", "Region", "IncomeGroup"]],
+    q4_meta[["Country Code", "Region", "IncomeGroup"]],
     on="Country Code"
 )
 
 q4_data = q4_data.rename(columns={
-    access_col: "Access",
-    gdp_col: "GDP"
+    q4_access_col: "Access",
+    q4_gdp_col: "GDP"
 })
 
 q4_data = q4_data.dropna(
@@ -3023,6 +3012,8 @@ q4_data["Year"] = q4_data["Year"].astype(int)
 
 q4_data = q4_data.drop_duplicates(["Country Code", "Year"])
 q4_data = q4_data[q4_data["Year"].between(1990, 2020)]
+assert not q4_data.empty, "Question 4: no matching electricity and GDP data"
+q4_records = q4_data.to_json(orient="records")
 
 from IPython.display import HTML, display
 from plotly.offline import get_plotlyjs
@@ -3066,19 +3057,6 @@ def q4_show(markup, title, height):
                        paper_bgcolor='white', plot_bgcolor='white')
     host.show(post_script=script, config=dict(displayModeBar=False, responsive=True))
 
-```
-
-## Row {height=780px}
-
-### Column {width=70%}
-
-```{python}
-#| label: q4-viz7
-#| title: "Do wealthier countries have better access to electricity?"
-from IPython.display import HTML, display
-from plotly.offline import get_plotlyjs
-
-records = q4_data.to_json(orient="records")
 
 html7 = """
 <div class="q4-controls">
@@ -3325,7 +3303,7 @@ new ResizeObserver(() => { const w = document.documentElement.clientWidth; if(w 
 """
 
 
-q4_show(html7.replace("__DATA__", records), "Electricity access by income group", 720)
+q4_show(html7.replace("__DATA__", q4_records), "Electricity access by income group", 720)
 ```
 
 ### Column {width=30%}
@@ -3360,6 +3338,7 @@ q4_show(html7.replace("__DATA__", records), "Electricity access by income group"
 ```{python}
 #| label: q4-viz8
 #| title: "Which countries improved electricity access while increasing GDP per capita?"
+#| echo: false
 html8 = """
 <div class="q4-controls">
 
@@ -3672,7 +3651,7 @@ new ResizeObserver(() => { const w = document.documentElement.clientWidth; if(w 
 """
 
 
-q4_show(html8.replace("__DATA__", records), "Electricity access improvements", 760)
+q4_show(html8.replace("__DATA__", q4_records), "Electricity access improvements", 760)
 ```
 
 ### Column {width=30%}
@@ -3698,3 +3677,4 @@ q4_show(html8.replace("__DATA__", records), "Electricity access improvements", 7
 
 **Interpretation:** simultaneous improvements indicate an association, not evidence that one caused the other.
 :::
+
