@@ -2958,7 +2958,7 @@ display(Markdown(f"""
 ```
 # Question 4
 
-```{python}
+``{python}
 #| label: q4-data
 #| include: false
 import pandas as pd
@@ -3039,14 +3039,32 @@ q4_css = """
 .q4-plots {min-width:0;} .q4-plots p {color:#555;padding:8px;}
 """
 
-def q4_frame(markup, title):
-    # Separate document prevents the raw scripts from being relocated by Quarto/Pandoc.
+def q4_show(markup, title, height):
+    # Use the same native Plotly output as Questions 1–3. Mount the custom UI
+    # inside that output only, instead of emitting a top-level HTML iframe.
+    import base64
     page = ('<!doctype html><html><head><meta charset="utf-8"><style>' + q4_css
             + '</style><script>' + get_plotlyjs() + '</script></head><body>'
             + markup + '</body></html>')
-    return HTML('<iframe title="' + q4_escape(title, quote=True) + '" srcdoc="'
-                + q4_escape(page, quote=True)
-                + '" style="width:100%;height:100%;min-height:620px;border:0;display:block;" loading="lazy"></iframe>')
+    encoded = base64.b64encode(page.encode("utf-8")).decode("ascii")
+    script = r"""
+    (function () {
+      const gd = document.getElementById('{plot_id}');
+      if (!gd || gd.querySelector('iframe.q4-embedded')) return;
+      gd.style.position = 'relative';
+      const frame = document.createElement('iframe');
+      frame.className = 'q4-embedded';
+      frame.title = __TITLE__;
+      frame.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;background:white;z-index:10;';
+      frame.srcdoc = new TextDecoder().decode(Uint8Array.from(atob(__PAGE__), c => c.charCodeAt(0)));
+      gd.appendChild(frame);
+    })();
+    """.replace('__TITLE__', json.dumps(title)).replace('__PAGE__', json.dumps(encoded))
+    host = go.Figure(go.Scatter(x=[0], y=[0], opacity=0, hoverinfo='skip', showlegend=False))
+    host.update_layout(height=height, margin=dict(l=0,r=0,t=0,b=0),
+                       xaxis=dict(visible=False), yaxis=dict(visible=False),
+                       paper_bgcolor='white', plot_bgcolor='white')
+    host.show(post_script=script, config=dict(displayModeBar=False, responsive=True))
 
 ```
 
@@ -3307,7 +3325,7 @@ new ResizeObserver(() => { const w = document.documentElement.clientWidth; if(w 
 """
 
 
-display(q4_frame(html7.replace("__DATA__", records), "Electricity access by income group"))
+q4_show(html7.replace("__DATA__", records), "Electricity access by income group", 720)
 ```
 
 ### Column {width=30%}
@@ -3654,7 +3672,7 @@ new ResizeObserver(() => { const w = document.documentElement.clientWidth; if(w 
 """
 
 
-display(q4_frame(html8.replace("__DATA__", records), "Electricity access improvements"))
+q4_show(html8.replace("__DATA__", records), "Electricity access improvements", 760)
 ```
 
 ### Column {width=30%}
