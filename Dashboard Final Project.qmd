@@ -2958,6 +2958,82 @@ display(Markdown(f"""
 ```
 # Question 4
 
+```{python}
+#| label: q4-data
+#| include: false
+
+# Question 4 data: electricity access + real GDP per capita + World Bank region / income group.
+# Self-contained, so this tab works even if it is moved or the other tabs change.
+import json
+import pandas as pd
+import plotly.graph_objects as go
+
+Q4_BASE = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/master"
+
+
+def q4_load(path):
+    df = pd.read_csv(f"{Q4_BASE}/{path}")
+    df.columns = df.columns.str.replace("average_value_", "", regex=False)
+    return df
+
+
+q4_economy = q4_load("economy-and-growth/economy-and-growth.csv")
+q4_energy = q4_load("engergy-and-mining/energy-and-mining.csv")  # the repo's folder name is misspelled
+q4_meta = pd.read_csv(f"{Q4_BASE}/climate-change/Metadata_Country_API_19_DS2_en_csv_v2_3053932.csv")
+
+q4_data = (
+    q4_energy[["Country Name", "Country Code", "Year", "Access to electricity (% of population)"]]
+    .merge(q4_economy[["Country Code", "Year", "GDP per capita (constant 2010 US$)"]], on=["Country Code", "Year"])
+    .merge(q4_meta[["Country Code", "Region", "IncomeGroup"]], on="Country Code")
+    .rename(columns={"Access to electricity (% of population)": "Access",
+                     "GDP per capita (constant 2010 US$)": "GDP"})
+    .dropna(subset=["Region", "IncomeGroup", "Access", "GDP", "Year"])  # no Region = aggregate like "Arab World"
+)
+q4_data = q4_data[(q4_data["GDP"] > 0) & q4_data["Access"].between(0, 100)].copy()
+q4_data["Year"] = q4_data["Year"].astype(int)
+q4_data = q4_data[q4_data["Year"].between(1990, 2020)].drop_duplicates(["Country Code", "Year"])
+assert not q4_data.empty, "Question 4: no matching electricity and GDP data"
+
+Q4_GROUPS = ["Low income", "Lower middle income", "Upper middle income", "High income"]
+Q4_COLORS = ["#D55E00", "#E69F00", "#56B4E9", "#0072B2"]  # same Okabe-Ito colours as the About page
+Q4_YEARS = sorted(q4_data["Year"].unique().tolist())
+Q4_REGIONS = sorted(q4_data["Region"].unique().tolist())
+
+# Compact rows for the browser: [code, name, region, income group index, year, access %, GDP per capita]
+q4_rows = [[r["Country Code"], r["Country Name"], r["Region"], Q4_GROUPS.index(r["IncomeGroup"]),
+            int(r["Year"]), round(float(r["Access"]), 2), round(float(r["GDP"]), 1)]
+           for _, r in q4_data.sort_values(["Year", "Country Name"]).iterrows()]
+Q4_JSON = json.dumps(dict(rows=q4_rows, years=Q4_YEARS, regions=Q4_REGIONS, groups=Q4_GROUPS, colors=Q4_COLORS),
+                     separators=(",", ":"), allow_nan=False)
+
+Q4_INK, Q4_INK2, Q4_GRID, Q4_AXIS = "#222222", "#555555", "#e8e8e8", "#b8b8b8"
+Q4_FONT = dict(family="Segoe UI, Helvetica, Arial, sans-serif", size=12, color=Q4_INK)
+Q4_CONFIG = dict(displaylogo=False, responsive=True, displayModeBar=False)
+
+# Dropdowns drawn as HTML over the top margin of the plot (same technique as Question 3)
+Q4_UI_JS = r"""
+function q4Controls(gd) {
+  const bar = document.createElement('div');
+  bar.style.cssText = 'position:absolute;z-index:20;display:flex;flex-wrap:wrap;gap:6px 16px;align-items:flex-end;font:12px "Segoe UI",Helvetica,Arial,sans-serif;color:#222;';
+  const host = gd.querySelector('.svg-container') || gd;
+  host.style.position = 'relative'; host.appendChild(bar);
+  const place = () => { bar.style.left = '12px'; bar.style.top = '8px'; bar.style.right = '12px'; };
+  place();
+  return {
+    select(lbl, opts, val, cb) {
+      const w = document.createElement('div'), t = document.createElement('div'), s = document.createElement('select');
+      t.style.cssText = 'font-size:11px;font-weight:600;color:#555;margin-bottom:2px;'; t.textContent = lbl;
+      s.style.cssText = 'height:28px;border:1px solid #b8b8b8;border-radius:3px;background:#fff;font:inherit;padding:2px 6px;max-width:260px;';
+      opts.forEach(([v, txt]) => s.add(new Option(txt, v))); s.value = String(val);
+      s.onchange = () => cb(s.value); w.append(t, s); bar.appendChild(w); return s;
+    },
+  };
+}
+const q4Median = v => { if (!v.length) return null; const s = [...v].sort((a, b) => a - b), m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+"""
+```
+
 ## Row {height=780px}
 
 ### Column {width=70%}
@@ -2965,345 +3041,87 @@ display(Markdown(f"""
 ```{python}
 #| label: q4-viz7
 #| title: "Do wealthier countries have better access to electricity?"
-#| echo: false
 
-import pandas as pd
-import numpy as np
-import plotly.graph_objects as go
-import plotly.express as px
-import json
-
-Q4_BASE = "https://raw.githubusercontent.com/light-and-salt/World-Bank-Data-by-Indicators/master"
-
-def q4_load(url):
-    df = pd.read_csv(url)
-    df.columns = df.columns.str.replace("average_value_", "", regex=False)
-    return df
-
-q4_economy = q4_load(f"{Q4_BASE}/economy-and-growth/economy-and-growth.csv")
-# Same national electricity series and exact URL used successfully by Question 3.
-q4_electricity = q4_load(f"{Q4_BASE}/engergy-and-mining/energy-and-mining.csv")
-q4_meta = pd.read_csv(f"{Q4_BASE}/climate-change/Metadata_Country_API_19_DS2_en_csv_v2_3053932.csv")
-q4_access_col = "Access to electricity (% of population)"
-q4_gdp_col = "GDP per capita (constant 2010 US$)"
-
-q4_data = q4_electricity[
-    ["Country Name", "Country Code", "Year", q4_access_col]
-].merge(
-    q4_economy[["Country Code", "Year", q4_gdp_col]],
-    on=["Country Code", "Year"]
-).merge(
-    q4_meta[["Country Code", "Region", "IncomeGroup"]],
-    on="Country Code"
+fig7 = go.Figure(
+    data=[
+        # Traces 0-3: one box per income group (filled by the script below)
+        *[go.Box(name=g, x=[], y=[], boxpoints="all", jitter=0.3, pointpos=-1.7, showlegend=False,
+                 line=dict(color=c, width=2), fillcolor="rgba(0,0,0,0)", marker=dict(color=c, size=6, opacity=0.75),
+                 hoveron="points", hovertemplate="%{hovertext}<extra></extra>")
+          for g, c in zip(Q4_GROUPS, Q4_COLORS)],
+        # Trace 4: countries in the selected region
+        go.Bar(xaxis="x2", yaxis="y2", orientation="h", x=[], y=[], showlegend=False,
+               hovertemplate="%{hovertext}<extra></extra>"),
+    ],
+    layout=dict(
+        template="plotly_white", font=Q4_FONT, margin=dict(l=70, r=20, t=110, b=70), hovermode="closest",
+        hoverlabel=dict(bgcolor="white", bordercolor=Q4_AXIS, font=dict(color=Q4_INK, size=12), align="left"),
+        xaxis=dict(domain=[0, 0.55], type="category", categoryorder="array", categoryarray=Q4_GROUPS,
+                   fixedrange=True, tickfont=dict(size=11),
+                   title=dict(text="World Bank income group", font=dict(color=Q4_INK2))),
+        yaxis=dict(range=[0, 115], fixedrange=True, tickvals=[0, 20, 40, 60, 80, 100],
+                   ticktext=["0%", "20%", "40%", "60%", "80%", "100%"],
+                   gridcolor=Q4_GRID, zeroline=False,
+                   title=dict(text="Population with electricity access (%)", font=dict(color=Q4_INK2))),
+        xaxis2=dict(domain=[0.72, 1], anchor="y2", range=[0, 112], fixedrange=True,
+                    tickvals=[0, 50, 100], ticktext=["0%", "50%", "100%"], gridcolor=Q4_GRID, zeroline=False,
+                    title=dict(text="Electricity access (%)", font=dict(color=Q4_INK2))),
+        yaxis2=dict(anchor="x2", type="category", fixedrange=True, automargin=True, showgrid=False),
+        annotations=[
+            # 0-3: median and n above each box
+            *[dict(xref="x", yref="y", x=g, y=103, yanchor="bottom", showarrow=False, font=dict(size=11, color=Q4_INK))
+              for g in Q4_GROUPS],
+            # 4: summary line, 5: bar panel title / prompt
+            dict(xref="paper", yref="paper", x=0, y=-0.13, xanchor="left", yanchor="top", showarrow=False,
+                 font=dict(size=11, color=Q4_INK2)),
+            dict(xref="x2 domain", yref="paper", x=0.5, y=1.0, xanchor="center", yanchor="bottom",
+                 showarrow=False, font=dict(size=12, color=Q4_INK)),
+        ],
+    ),
 )
 
-q4_data = q4_data.rename(columns={
-    q4_access_col: "Access",
-    q4_gdp_col: "GDP"
-})
+viz7_script = (Q4_UI_JS + r"""
+const gd = document.getElementById('{plot_id}');
+const D = __DATA__;
+const S = { year: D.years[D.years.length - 1], region: 'All', group: 'All' };
 
-q4_data = q4_data.dropna(
-    subset=["Region", "IncomeGroup", "Access", "GDP", "Year"]
-)
+function render() {
+  const rows = D.rows.filter(r => r[4] === S.year && (S.region === 'All' || r[2] === S.region)
+                                  && (S.group === 'All' || r[3] === +S.group));
+  const upd = { x: [], y: [], hovertext: [] }, ann = {};
+  D.groups.forEach((g, i) => {
+    const sub = rows.filter(r => r[3] === i), acc = sub.map(r => r[5]), med = q4Median(acc);
+    upd.x.push(sub.map(() => g)); upd.y.push(acc);
+    upd.hovertext.push(sub.map(r => `<b>${r[1]}</b><br>${g}<br>Electricity access: ${r[5].toFixed(1)}%<br>GDP per capita: $${Math.round(r[6]).toLocaleString()}`));
+    ann[`annotations[${i}].text`] = med === null ? 'no data' : `<b>Median ${med.toFixed(1)}%</b><br>n=${sub.length}`;
+  });
+  Plotly.restyle(gd, upd, [0, 1, 2, 3]);
 
-q4_data = q4_data[q4_data["GDP"] > 0].copy()
-q4_data = q4_data[q4_data["Access"].between(0, 100)].copy()
-q4_data["Year"] = q4_data["Year"].astype(int)
-
-q4_data = q4_data.drop_duplicates(["Country Code", "Year"])
-q4_data = q4_data[q4_data["Year"].between(1990, 2020)]
-assert not q4_data.empty, "Question 4: no matching electricity and GDP data"
-q4_records = q4_data.to_json(orient="records")
-
-from IPython.display import HTML, display
-from plotly.offline import get_plotlyjs
-from html import escape as q4_escape
-
-q4_css = """
-* {box-sizing:border-box;} body {margin:0;padding:10px;font:13px Arial,sans-serif;color:#222;background:#fff;}
-.q4-controls {display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;padding:8px 4px;}
-.q4-controls label {font-weight:600;margin-left:0!important;font-size:12px;}
-.q4-controls select {font:inherit;color:#222;background:#fff;border:1px solid #b8b8b8;border-radius:3px;padding:6px;max-width:100%;}
-.summary {flex-basis:100%;margin:6px 0;color:#555;font-size:13px;}
-.q4-legend {display:flex;gap:18px;flex-basis:100%;justify-content:center;align-items:center;}
-.q4-legend i {display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;}
-.q4-plots {min-width:0;} .q4-plots p {color:#555;padding:8px;}
-"""
-
-def q4_show(markup, title, height):
-    # Use the same native Plotly output as Questions 1–3. Mount the custom UI
-    # inside that output only, instead of emitting a top-level HTML iframe.
-    import base64
-    page = ('<!doctype html><html><head><meta charset="utf-8"><style>' + q4_css
-            + '</style><script>' + get_plotlyjs() + '</script></head><body>'
-            + markup + '</body></html>')
-    encoded = base64.b64encode(page.encode("utf-8")).decode("ascii")
-    script = r"""
-    (function () {
-      const gd = document.getElementById('{plot_id}');
-      if (!gd || gd.querySelector('iframe.q4-embedded')) return;
-      gd.style.position = 'relative';
-      const frame = document.createElement('iframe');
-      frame.className = 'q4-embedded';
-      frame.title = __TITLE__;
-      frame.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;background:white;z-index:10;';
-      frame.srcdoc = new TextDecoder().decode(Uint8Array.from(atob(__PAGE__), c => c.charCodeAt(0)));
-      gd.appendChild(frame);
-    })();
-    """.replace('__TITLE__', json.dumps(title)).replace('__PAGE__', json.dumps(encoded))
-    host = go.Figure(go.Scatter(x=[0], y=[0], opacity=0, hoverinfo='skip', showlegend=False))
-    host.update_layout(height=height, margin=dict(l=0,r=0,t=0,b=0),
-                       xaxis=dict(visible=False), yaxis=dict(visible=False),
-                       paper_bgcolor='white', plot_bgcolor='white')
-    host.show(post_script=script, config=dict(displayModeBar=False, responsive=True))
-
-
-html7 = """
-<div class="q4-controls">
-
-<label>Year: </label>
-<select id="year7"></select>
-
-<label style="margin-left:15px">Region: </label>
-<select id="region7"></select>
-
-<label style="margin-left:15px">Income Group: </label>
-<select id="income7"></select>
-
-<p id="summary7" class="summary"></p></div><div class="q4-plots">
-<div id="box7"></div>
-<div id="bar7"></div>
-
-</div>
-
-<script>
-(function() {
-
-const data = __DATA__;
-
-const groups = [
-    "Low income",
-    "Lower middle income",
-    "Upper middle income",
-    "High income"
-];
-
-const colors = [
-    "#D55E00",
-    "#E69F00",
-    "#56B4E9",
-    "#0072B2"
-];
-
-const year = document.getElementById("year7");
-const region = document.getElementById("region7");
-const income = document.getElementById("income7");
-
-const years = [...new Set(data.map(d => d.Year))]
-    .sort((a,b) => a-b);
-
-years.forEach(y => year.add(new Option(y,y)));
-year.value = years[years.length-1];
-
-["All Regions", ...new Set(data.map(d => d.Region))]
-    .forEach(r => region.add(new Option(r,r)));
-
-["All Income Groups", ...groups]
-    .forEach(g => income.add(new Option(g,g)));
-
-function update() {
-
-    const rows = data.filter(d =>
-        d.Year === Number(year.value) &&
-        (region.value === "All Regions" ||
-         d.Region === region.value) &&
-        (income.value === "All Income Groups" ||
-         d.IncomeGroup === income.value)
-    );
-
-    document.getElementById("summary7").textContent =
-        rows.length + " countries with available data.";
-
-    const annotations = [];
-
-const boxes = groups.map((g,i) => {
-
-    const filtered = rows.filter(d =>
-        d.IncomeGroup === g
-    );
-
-    const values = filtered.map(d => d.Access)
-        .sort((a,b) => a-b);
-
-    if (values.length > 0) {
-
-        const mid = Math.floor(values.length / 2);
-
-        const median = values.length % 2
-            ? values[mid]
-            : (values[mid-1] + values[mid]) / 2;
-
-        annotations.push({
-            x: g,
-            y: 106,
-            text: "<b>Median: " +
-                  median.toFixed(1) + "%</b>" + "<br>n=" + values.length,
-            showarrow: false,
-            font: {
-                size: 12,
-                color: "#222222"
-            }
-        });
-    }
-
-    return {
-        type: "box",
-        name: g,
-        y: filtered.map(d => d.Access),
-        text: filtered.map(d => d["Country Name"]),
-        customdata: filtered.map(d => d.GDP),
-        boxpoints: "all",
-        jitter: 0.25,
-        pointpos: -1.5,
-        line: {
-            color: colors[i],
-            width: 3
-        },
-        marker: {
-            color: colors[i],
-            size: 7,
-            opacity: 0.75
-        },
-        hovertemplate:
-            "%{text}<br>" +
-            "Electricity access: %{y:.1f}%<br>" +
-            "GDP per capita: $%{customdata:,.0f}" +
-            "<extra></extra>"
-    };
-});
-
-Plotly.react("box7", boxes, {
-
-    title: {
-        text: "Electricity Access by Income Group — " +
-              year.value,
-        font: {size: 16}
-    },
-
-    font: {
-        family: "Arial",
-        size: 12,
-        color: "#222222"
-    },
-
-    paper_bgcolor: "#FFFFFF",
-    plot_bgcolor: "#FFFFFF",
-
-    yaxis: {
-        title: {
-            text: "Population with Electricity Access (%)",
-            font: {size: 13}
-        },
-        range: [0,114],
-        ticksuffix: "%",
-        dtick: 20,
-        gridcolor: "#E5E7EB",
-        zeroline: false
-    },
-
-    xaxis: {
-        title: {
-            text: "World Bank Income Group",
-            font: {size: 13}
-        },
-        tickfont: {size: 11},
-        categoryorder: "array",
-        categoryarray: groups
-    },
-
-    annotations: annotations,
-    showlegend: false,
-    height: 420,
-    margin: {
-        l: 72,
-        r: 30,
-        t: 48,
-        b: 75
-    }
-
-}, {
-    responsive: true,
-    displaylogo: false, displayModeBar: false
-});
-
-    const bar = document.getElementById("bar7");
-
-    if (region.value === "All Regions") {
-        Plotly.purge(bar);
-        bar.innerHTML =
-            "<p>Select a region to compare individual countries.</p>";
-        return;
-    }
-
-    bar.innerHTML = "";
-    const sorted = [...rows].sort(
-        (a,b) => a.Access-b.Access
-    );
-
-    Plotly.react("bar7", [{
-        type: "bar",
-        orientation: "h",
-        x: sorted.map(d => d.Access),
-        y: sorted.map(d => d["Country Name"]),
-        customdata: sorted.map(d => d.GDP),
-        marker: {
-            color: sorted.map(d =>
-                colors[groups.indexOf(d.IncomeGroup)]
-            )
-        },
-        hovertemplate:
-            "%{y}<br>" +
-            "Electricity access: %{x:.1f}%<br>" +
-            "GDP per capita: $%{customdata:,.0f}" +
-            "<extra></extra>"
-    }], {
-        title: {text: "Electricity access in " + region.value, font: {size:16}},
-        xaxis: {
-            title: {text: "Electricity access (%)"}, ticksuffix: "%",
-            range: [0,105]
-        },
-        yaxis: {
-            automargin: true
-        },
-        height: Math.max(350,sorted.length*25+100),
-        font: {family:"Arial",size:12,color:"#222222"}, margin: {l:145,r:20,t:45,b:55}
-    }, {
-        responsive: true,
-        displaylogo: false, displayModeBar: false
-    });
+  // Bar panel: every country in the chosen region, lowest access at the bottom
+  const bars = S.region === 'All' ? [] : [...rows].sort((a, b) => a[5] - b[5] || b[1].localeCompare(a[1]));
+  Plotly.restyle(gd, {
+    x: [bars.map(r => r[5])], y: [bars.map(r => r[1])],
+    'marker.color': [bars.map(r => D.colors[r[3]])],
+    hovertext: [bars.map(r => `<b>${r[1]}</b><br>${D.groups[r[3]]}<br>Electricity access: ${r[5].toFixed(1)}%<br>GDP per capita: $${Math.round(r[6]).toLocaleString()}`)],
+  }, [4]);
+  ann['yaxis2.tickfont.size'] = bars.length > 40 ? 8 : bars.length > 25 ? 9.5 : 11;
+  ann['yaxis2.visible'] = bars.length > 0; ann['xaxis2.visible'] = bars.length > 0;
+  ann['annotations[5].text'] = bars.length ? `<b>Countries in ${S.region}, ${S.year}</b>`
+                                           : 'Pick a <b>Region</b> above<br>to list its countries here';
+  ann['annotations[5].y'] = bars.length ? 1.0 : 0.5;
+  ann['annotations[4].text'] = `${S.year}: ${rows.length} countries with both indicators. ` +
+    'Dots are countries; the box covers the middle 50% and the line inside is the median.';
+  Plotly.relayout(gd, ann);
 }
 
-[year,region,income].forEach(el =>
-    el.addEventListener("change",update)
-);
+const ui = q4Controls(gd);
+ui.select('Year', [...D.years].reverse().map(y => [y, y]), S.year, v => { S.year = +v; render(); });
+ui.select('Region', [['All', 'All regions'], ...D.regions.map(r => [r, r])], S.region, v => { S.region = v; render(); });
+ui.select('Income group', [['All', 'All income groups'], ...D.groups.map((g, i) => [i, g])], S.group, v => { S.group = v; render(); });
+render();
+""").replace("__DATA__", Q4_JSON)
 
-let initialized = false;
-function onVisible() {
-    if (document.documentElement.clientWidth < 50) return;
-    if (!initialized) { initialized = true; update(); }
-    else document.querySelectorAll(".js-plotly-plot").forEach(g => Plotly.Plots.resize(g));
-}
-window.addEventListener("load", onVisible);
-window.addEventListener("resize", onVisible);
-let lastWidth = 0;
-new ResizeObserver(() => { const w = document.documentElement.clientWidth; if(w !== lastWidth) {lastWidth=w; onVisible();} }).observe(document.documentElement);
-
-})();
-</script>
-"""
-
-
-q4_show(html7.replace("__DATA__", q4_records), "Electricity access by income group", 720)
+fig7.show(post_script=viz7_script, config=Q4_CONFIG)
 ```
 
 ### Column {width=30%}
@@ -3322,7 +3140,7 @@ q4_show(html7.replace("__DATA__", q4_records), "Electricity access by income gro
 **Interactivity features**
 
 - **Year:** compare available years.
-- **Region:** updates the box plot and reveals a horizontal bar chart for every eligible country in the region. Scroll within the chart panel to see the full list.
+- **Region:** updates the box plot and fills the bar chart on the right with every country in that region, coloured by income group.
 - **Income group:** narrow both charts to one group.
 - **Hover:** inspect country-level access and GDP per capita.
 
@@ -3338,320 +3156,88 @@ q4_show(html7.replace("__DATA__", q4_records), "Electricity access by income gro
 ```{python}
 #| label: q4-viz8
 #| title: "Which countries improved electricity access while increasing GDP per capita?"
-#| echo: false
-html8 = """
-<div class="q4-controls">
 
-<label>Start Year: </label>
-<select id="start8"></select>
+fig8 = go.Figure(
+    data=[
+        # 0: grey connector lines, 1: start-year dots, 2: end-year dots with "+x pp" labels
+        go.Scatter(mode="lines", x=[], y=[], line=dict(color="#9CA3AF", width=4), hoverinfo="skip", showlegend=False),
+        go.Scatter(mode="markers", x=[], y=[], name="Start year", marker=dict(color="#56B4E9", size=11),
+                   hovertemplate="%{hovertext}<extra></extra>"),
+        go.Scatter(mode="markers+text", x=[], y=[], name="End year", marker=dict(color="#0072B2", size=11),
+                   textposition="middle right", textfont=dict(size=11, color="#0072B2"), cliponaxis=False,
+                   hovertemplate="%{hovertext}<extra></extra>"),
+    ],
+    layout=dict(
+        template="plotly_white", font=Q4_FONT, margin=dict(l=20, r=40, t=150, b=30), hovermode="closest",
+        hoverlabel=dict(bgcolor="white", bordercolor=Q4_AXIS, font=dict(color=Q4_INK, size=12), align="left"),
+        xaxis=dict(range=[0, 112], fixedrange=True, tickvals=[0, 20, 40, 60, 80, 100],
+                   ticktext=["0%", "20%", "40%", "60%", "80%", "100%"],
+                   gridcolor=Q4_GRID, zeroline=False, side="top",
+                   title=dict(text="Population with electricity access (%)", font=dict(color=Q4_INK2))),
+        yaxis=dict(type="category", autorange="reversed", fixedrange=True, automargin=True, showgrid=False),
+        showlegend=False,
+        annotations=[dict(xref="paper", yref="paper", x=0, y=1, xanchor="left", yanchor="bottom", yshift=46,
+                          showarrow=False, align="left", font=dict(size=11, color=Q4_INK2))],
+    ),
+)
 
-<label style="margin-left:15px">End Year: </label>
-<select id="end8"></select>
+viz8_script = (Q4_UI_JS + r"""
+const gd = document.getElementById('{plot_id}');
+const D = __DATA__;
+const first = D.years[0], last = D.years[D.years.length - 1];
+const S = { a: D.years.includes(2000) ? 2000 : first, b: last, region: 'All', country: 'All', show: '15', sort: 'access' };
+const names = [...new Set(D.rows.map(r => r[1]))].sort();
+const byYear = y => new Map(D.rows.filter(r => r[4] === y).map(r => [r[0], r]));
 
-<label style="margin-left:15px">Region: </label>
-<select id="region8"></select>
+function render() {
+  const note = t => { Plotly.restyle(gd, { x: [[], [], []], y: [[], [], []], hovertext: [[], [], []], text: [[], [], []] }, [0, 1, 2]);
+                      Plotly.relayout(gd, { 'annotations[0].text': t, height: null, autosize: true }); };
+  if (S.a >= S.b) { note('Pick an end year that is after the start year.'); return; }
+  const A = byYear(S.a);
+  let rows = [...byYear(S.b).values()].map(e => {
+    const s = A.get(e[0]);
+    if (!s || (S.region !== 'All' && e[2] !== S.region)) return null;
+    return { name: e[1], s: s[5], e: e[5], dAcc: e[5] - s[5], dGdp: (e[6] / s[6] - 1) * 100 };
+  }).filter(d => d && d.dAcc > 0 && d.dGdp > 0);
+  const total = rows.length;
+  rows.sort((p, q) => S.sort === 'access' ? q.dAcc - p.dAcc : q.dGdp - p.dGdp);
+  if (S.country !== 'All') rows = rows.filter(d => d.name === S.country);
+  else if (S.show !== 'all') rows = rows.slice(0, +S.show);
+  if (!rows.length) { note(S.country !== 'All'
+      ? `${S.country} did not improve both measures between ${S.a} and ${S.b} (or has no data in one of those years).`
+      : 'No country improved both measures for this selection. Try other years or another region.'); return; }
 
-
-
-<label>Country: </label>
-<select id="country8"></select>
-
-<label style="margin-left:15px">Sort By: </label>
-<select id="sort8">
-<option value="access">Electricity Access Improvement</option>
-<option value="gdp">GDP Per Capita Growth</option>
-</select>
-
-<p id="summary8" class="summary"></p>
-<div id="legend8" class="q4-legend"></div></div><div class="q4-plots">
-
-<div id="dumbbell8"></div>
-</div>
-
-<script>
-(function() {
-
-const data = __DATA__;
-
-const years = [...new Set(data.map(d => d.Year))]
-    .sort((a,b) => a-b);
-
-const start = document.getElementById("start8");
-const end = document.getElementById("end8");
-const region = document.getElementById("region8");
-const country = document.getElementById("country8");
-const sort = document.getElementById("sort8");
-const summary = document.getElementById("summary8");
-
-years.forEach(y => {
-    start.add(new Option(y,y));
-    end.add(new Option(y,y));
-});
-
-start.value = years.includes(2000)
-    ? 2000 : years[0];
-
-end.value = years[years.length-1];
-
-["All Regions", ...new Set(data.map(d => d.Region))]
-    .forEach(r => region.add(new Option(r,r)));
-
-function update() {
-
-    const a = Number(start.value);
-    const b = Number(end.value);
-    document.getElementById("legend8").innerHTML = `<span><i style="background:#56B4E9"></i> ${a} (start)</span><span><i style="background:#0072B2"></i> ${b} (end)</span>`;
-
-    if (a >= b) {
-        summary.textContent =
-            "Please select an end year after the start year.";
-        Plotly.purge("dumbbell8");
-        return;
-    }
-
-    const first = new Map(
-        data.filter(d => d.Year === a)
-        .map(d => [d["Country Code"],d])
-    );
-
-    let rows = data.filter(d => d.Year === b)
-        .map(d => {
-
-        const old = first.get(d["Country Code"]);
-
-        if (!old || old.GDP <= 0) return null;
-
-        return {
-            name: d["Country Name"],
-            region: d.Region,
-            startAccess: old.Access,
-            endAccess: d.Access,
-            accessChange: d.Access-old.Access,
-            gdpGrowth: (d.GDP/old.GDP-1)*100
-        };
-
-    }).filter(d =>
-        d &&
-        d.accessChange > 0 &&
-        d.gdpGrowth > 0 &&
-        (region.value === "All Regions" ||
-         d.region === region.value)
-    );
-
-    const previous = country.value || "All";
-
-country.innerHTML = "";
-
-country.add(
-    new Option("Top 15 Countries","All")
-);
-
-country.add(
-    new Option("All Qualifying Countries","Every")
-);
-
-const availableCountries = [...new Set(
-    data.filter(d =>
-        region.value === "All Regions" ||
-        d.Region === region.value
-    ).map(d => d["Country Name"])
-)].sort();
-
-availableCountries.forEach(n =>
-    country.add(new Option(n,n))
-);
-
-if ([...country.options].some(
-    o => o.value === previous
-)) {
-    country.value = previous;
-} else {
-    country.value = "All";
+  const tip = d => `<b>${d.name}</b><br>${S.a} access: ${d.s.toFixed(1)}%<br>${S.b} access: ${d.e.toFixed(1)}%` +
+                   `<br>Improvement: +${d.dAcc.toFixed(1)} percentage points<br>Real GDP per capita growth: +${d.dGdp.toFixed(1)}%`;
+  Plotly.restyle(gd, {
+    x: [rows.flatMap(d => [d.s, d.e, null]), rows.map(d => d.s), rows.map(d => d.e)],
+    y: [rows.flatMap(d => [d.name, d.name, null]), rows.map(d => d.name), rows.map(d => d.name)],
+    hovertext: [[], rows.map(tip), rows.map(tip)],
+    text: [[], [], rows.map(d => '+' + d.dAcc.toFixed(1) + ' pp')],
+    name: ['', `${S.a} (start)`, `${S.b} (end)`],
+  }, [0, 1, 2]);
+  const tall = rows.length > 25;
+  Plotly.relayout(gd, {
+    height: tall ? rows.length * 22 + 190 : null, autosize: true,
+    'yaxis.categoryarray': rows.map(d => d.name), 'yaxis.categoryorder': 'array',
+    'yaxis.tickfont.size': 11,
+    'annotations[0].text': `<span style="color:#56B4E9">●</span> ${S.a} access   <span style="color:#0072B2">●</span> ${S.b} access   ·   ${total} countries raised both access and real GDP per capita, ${S.a}–${S.b}` +
+      (S.region === 'All' ? '' : ` (${S.region})`) + `.<br>Showing ${rows.length}` + (S.country !== 'All' ? '.' : ', sorted by ' +
+      (S.sort === 'access' ? 'access improvement.' : 'GDP per capita growth.')) + (tall ? ' Scroll the card to see them all.' : ''),
+  });
 }
 
-    const total = rows.length;
+const ui = q4Controls(gd), yrOpts = D.years.map(y => [y, y]);
+ui.select('Start year', yrOpts, S.a, v => { S.a = +v; render(); });
+ui.select('End year', yrOpts, S.b, v => { S.b = +v; render(); });
+ui.select('Region', [['All', 'All regions'], ...D.regions.map(r => [r, r])], S.region, v => { S.region = v; render(); });
+ui.select('Country', [['All', 'Ranking (no single country)'], ...names.map(n => [n, n])], S.country, v => { S.country = v; render(); });
+ui.select('Show', [['10', 'Top 10'], ['15', 'Top 15'], ['25', 'Top 25'], ['all', 'All qualifying']], S.show, v => { S.show = v; render(); });
+ui.select('Sort by', [['access', 'Access improvement'], ['gdp', 'GDP per capita growth']], S.sort, v => { S.sort = v; render(); });
+render();
+""").replace("__DATA__", Q4_JSON)
 
-    rows.sort((x,y) =>
-        sort.value === "access"
-        ? y.accessChange-x.accessChange
-        : y.gdpGrowth-x.gdpGrowth
-    );
-
-    if (country.value === "All") {
-        rows = rows.slice(0,15);
-    } else if (country.value !== "Every") {
-        rows = rows.filter(d =>
-            d.name === country.value
-        );
-    }
-
-    summary.textContent =
-        total + " countries improved both measures. " +
-        "Showing " + rows.length + ".";
-if (rows.length === 0) {
-
-    summary.textContent =
-        "No qualifying data for this selection. " +
-        "Try different years or another country.";
-
-    Plotly.purge("dumbbell8");
-    document.getElementById("dumbbell8").innerHTML = "";
-
-    return;
-}
-    const lineX = [];
-    const lineY = [];
-
-    rows.forEach(d => {
-        lineX.push(
-            d.startAccess,d.endAccess,null
-        );
-        lineY.push(
-            d.name,d.name,null
-        );
-    });
-
-    const details = rows.map(d => [
-        d.startAccess,
-        d.endAccess,
-        d.accessChange,
-        d.gdpGrowth
-    ]);
-
-    const hover =
-        "<b>%{y}</b><br>" +
-        a + " Access: %{customdata[0]:.1f}%<br>" +
-        b + " Access: %{customdata[1]:.1f}%<br>" +
-        "Improvement: %{customdata[2]:.1f} percentage points<br>" +
-        "Real GDP per capita growth: %{customdata[3]:.1f}%" +
-        "<extra></extra>";
-
-    Plotly.react("dumbbell8", [
-
-        {
-            type: "scatter",
-            mode: "lines",
-            x: lineX,
-            y: lineY,
-            line: {
-                color: "#9CA3AF",
-                width: 4
-            },
-            hoverinfo: "skip",
-            showlegend: false
-        },
-
-        {
-            type: "scatter",
-            mode: "markers",
-            name: String(a),
-            x: rows.map(d => d.startAccess),
-            y: rows.map(d => d.name),
-            customdata: details,
-            marker: {
-                color: "#56B4E9",
-                size: 10
-            },
-            hovertemplate: hover
-        },
-
-        {
-            type: "scatter",
-            mode: "markers+text",
-            name: String(b),
-            x: rows.map(d => d.endAccess),
-            y: rows.map(d => d.name),
-            customdata: details,
-            text: rows.map(d =>
-                "+" + d.accessChange.toFixed(1) + " pp"
-            ),
-            textposition: "middle right",
-            textfont: {
-                size: 11,
-                color: "#0072B2"
-            },
-            marker: {
-                color: "#0072B2",
-                size: 10
-            },
-            hovertemplate: hover
-        }
-
-    ], {
-
-        title: {
-            text: "Electricity Access Improvements: " +
-                  a + "–" + b,
-            font: {size: 16}
-        },
-
-        font: {
-            family: "Arial",
-            size: 12,
-            color: "#222222"
-        },
-
-        paper_bgcolor: "#FFFFFF",
-        plot_bgcolor: "#FFFFFF",
-
-        xaxis: {
-            title: {
-                text: "Population with Electricity Access (%)",
-                font: {size:13}
-            },
-            range: [0,115],
-            tickvals: [0,20,40,60,80,100],
-            ticksuffix: "%",
-            gridcolor: "#E5E7EB"
-        },
-
-        yaxis: {
-            autorange: "reversed",
-            categoryorder: "array",
-            categoryarray: rows.map(d => d.name),
-            automargin: true
-        },
-
-    showlegend: false,
-    height: Math.max(
-    360,rows.length*32+130
-),
-
-margin: {
-    l:135,
-    r:30,
-    t:50,
-    b:65
-}
-
-   }, {
-    responsive: true,
-    displaylogo: false,
-    displayModeBar: false
-});
-}
-
-[start,end,region,country,sort].forEach(el =>
-    el.addEventListener("change",update)
-);
-
-let initialized = false;
-function onVisible() {
-    if (document.documentElement.clientWidth < 50) return;
-    if (!initialized) { initialized = true; update(); }
-    else document.querySelectorAll(".js-plotly-plot").forEach(g => Plotly.Plots.resize(g));
-}
-window.addEventListener("load", onVisible);
-window.addEventListener("resize", onVisible);
-let lastWidth = 0;
-new ResizeObserver(() => { const w = document.documentElement.clientWidth; if(w !== lastWidth) {lastWidth=w; onVisible();} }).observe(document.documentElement);
-
-})();
-</script>
-"""
-
-
-q4_show(html8.replace("__DATA__", q4_records), "Electricity access improvements", 760)
+fig8.show(post_script=viz8_script, config=Q4_CONFIG)
 ```
 
 ### Column {width=30%}
@@ -3669,12 +3255,13 @@ q4_show(html8.replace("__DATA__", q4_records), "Electricity access improvements"
 **Interactivity features**
 
 - **Start and end years:** compare any available pair of years.
-- **Region and country:** explore geographic groups or individual countries. The country stays selected when years change.
+- **Region:** limit the ranking to one part of the world.
+- **Country:** check a single country for the chosen years.
+- **Show:** the top 10, 15 or 25 countries, or every qualifying country.
 - **Sort by:** rank by access improvement or GDP per capita growth.
 - **Hover:** see both endpoint values and real GDP per capita growth.
 
-**Eligibility:** only countries with both indicators in both years and positive changes in both measures are shown. The default view shows the top 15; select all qualifying countries for the full list and scroll within the panel.
+**Eligibility:** only countries with both indicators in both years and positive changes in both measures are shown.
 
 **Interpretation:** simultaneous improvements indicate an association, not evidence that one caused the other.
 :::
-
